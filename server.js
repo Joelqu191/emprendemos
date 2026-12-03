@@ -26,6 +26,41 @@ CREATE TABLE IF NOT EXISTS incidents(id INTEGER PRIMARY KEY,order_id INTEGER NOT
 CREATE TABLE IF NOT EXISTS settlements(id INTEGER PRIMARY KEY,order_id INTEGER NOT NULL UNIQUE REFERENCES orders(id),driver_id INTEGER NOT NULL REFERENCES users(id),amount_cents INTEGER,status TEXT NOT NULL DEFAULT 'unconfigured',created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 `);
 
+// Módulos financieros Emprendemos: esquema aditivo y compatible con datos existentes.
+db.exec(`
+CREATE TABLE IF NOT EXISTS financial_ledger (
+ id INTEGER PRIMARY KEY, order_id INTEGER REFERENCES orders(id), user_id INTEGER REFERENCES users(id),
+ entry_type TEXT NOT NULL CHECK(entry_type IN ('seller_earning','platform_commission','driver_earning','refund_adjustment')),
+ amount_cents INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'available' CHECK(status IN ('available','in_cut','settled','void')),
+ description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(order_id,user_id,entry_type)
+);
+CREATE INDEX IF NOT EXISTS idx_financial_ledger_user_status ON financial_ledger(user_id,status);
+CREATE TABLE IF NOT EXISTS financial_cuts (
+ id INTEGER PRIMARY KEY, created_by INTEGER NOT NULL REFERENCES users(id), note TEXT NOT NULL DEFAULT '',
+ status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','closed')),
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, closed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS financial_cut_items (
+ id INTEGER PRIMARY KEY, cut_id INTEGER NOT NULL REFERENCES financial_cuts(id),
+ ledger_id INTEGER NOT NULL UNIQUE REFERENCES financial_ledger(id), user_id INTEGER NOT NULL REFERENCES users(id),
+ amount_cents INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','paid')),
+ transfer_reference TEXT NOT NULL DEFAULT '', paid_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_financial_cut_items_cut ON financial_cut_items(cut_id,user_id,status);
+CREATE TABLE IF NOT EXISTS customer_account_events (
+ id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES users(id), operator_id INTEGER NOT NULL REFERENCES users(id),
+ action TEXT NOT NULL CHECK(action IN ('suspended','reactivated')), reason TEXT NOT NULL,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS payment_records (
+ id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL UNIQUE REFERENCES orders(id), provider TEXT NOT NULL,
+ method TEXT NOT NULL DEFAULT 'mercadopago', status TEXT NOT NULL DEFAULT 'pending',
+ amount_cents INTEGER NOT NULL, provider_reference TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+`);
+
 // Verificación manual de repartidores. Archivos privados: nunca expuestos con express.static.
 const ID_DIR=path.join(DATA,'driver-identity');fs.mkdirSync(ID_DIR,{recursive:true});
 db.exec(`CREATE TABLE IF NOT EXISTS driver_verifications (
@@ -72,7 +107,7 @@ const userView=u=>({id:u.id,name:u.name,email:u.email,role:u.role,access_status:
 function session(res,id){const t=crypto.randomBytes(32).toString('base64url');db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').run(tokenHash(t),id,Date.now()+30*86400000);res.cookie('emprendemos_session',t,{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',path:'/',maxAge:30*86400000});}
 function auth(req,res,next){const t=req.cookies.emprendemos_session;if(!t||typeof t!=='string')return fail(res,401,'Inicia sesión.');const u=db.prepare('SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token_hash=? AND s.expires_at>?').get(tokenHash(t),Date.now());if(!u)return fail(res,401,'Tu sesión terminó.');req.user=u;next();}
 const only=(...allowed)=>(req,res,next)=>allowed.includes(req.user.role)?next():fail(res,403,'No tienes permisos para realizar esta acción.');
-const active=(req,res,next)=>(req.user.role==='customer'||req.user.role==='operator'||req.user.access_status==='active')?next():fail(res,403,'Tu acceso aún no está habilitado.');
+const active=(req,res,next)=>(req.user.role==='operator'||req.user.access_status==='active')?next():fail(res,403,'Tu cuenta está suspendida o no está habilitada. Contacta a soporte.');
 const changeStatus=(id,status)=>db.prepare('UPDATE orders SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(status,id);
 // Correos transaccionales: outbox persistente, envío mediante Resend.
 // No se envían contraseñas, PIN, códigos de cliente, direcciones de entrega ni documentos.
@@ -388,13 +423,17 @@ async function mpReconcile(localOrderId,remoteId){
  db.prepare('UPDATE mp_test_orders SET last_status=?,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE order_id=?').run(String(remote.status||'unknown').slice(0,60),localOrderId);
  if(accredited){
   const updated=db.prepare("UPDATE orders SET status='paid',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending_payment'").run(localOrderId);
+  db.prepare(`INSERT INTO payment_records(order_id,provider,method,status,amount_cents,provider_reference,updated_at)
+   VALUES(?,'Mercado Pago','mercadopago','paid',?,?,CURRENT_TIMESTAMP)
+   ON CONFLICT(order_id) DO UPDATE SET status='paid',provider_reference=excluded.provider_reference,updated_at=CURRENT_TIMESTAMP`)
+   .run(localOrderId,local.subtotal_cents+local.delivery_fee_cents,remoteId);
   if(updated.changes)orderNotice(localOrderId,'paid');
  }
  return {paid:accredited,orderStatus:db.prepare('SELECT status FROM orders WHERE id=?').get(localOrderId)?.status,mpStatus:remote.status};
 }
 // Protección adicional ante toques repetidos: cada pedido usa una idempotency key fija.
 const mpCreating=new Set();
-APP.post('/api/orders/:id/mercadopago',auth,only('customer'),async(req,res)=>{
+APP.post('/api/orders/:id/mercadopago',auth,only('customer'),active,async(req,res)=>{
  if(!mpEnabled())return fail(res,503,'Activa las credenciales de Mercado Pago de prueba en Railway.');
  const id=Number(req.params.id);
  if(!Number.isSafeInteger(id)||id<1)return fail(res,400,'Pedido inválido.');
@@ -429,7 +468,7 @@ APP.post('/api/orders/:id/mercadopago',auth,only('customer'),async(req,res)=>{
  }catch(e){console.error('Error al crear orden de prueba',e.message);return fail(res,502,'No se pudo generar el enlace de prueba. Revisa Railway Logs y Mercado Pago.');}
  finally{mpCreating.delete(id);}
 });
-APP.get('/api/orders/:id/mercadopago-status',auth,only('customer'),async(req,res)=>{
+APP.get('/api/orders/:id/mercadopago-status',auth,only('customer'),active,async(req,res)=>{
  const id=Number(req.params.id);const o=db.prepare('SELECT id FROM orders WHERE id=? AND customer_id=?').get(id,req.user.id);
  if(!o)return fail(res,404,'Pedido no encontrado.');
  const m=mpRecord(id);if(!m?.mp_order_id)return res.json({paid:false,mpStatus:'not_started'});
@@ -494,17 +533,36 @@ APP.get('/api/my-products',auth,only('seller'),(req,res)=>res.json({products:db.
 APP.post('/api/products',auth,only('seller'),active,(req,res)=>{const {name,description,price_cents,category,photo_url}=req.body||{};if(short(name,100).length<2||!price(price_cents))return fail(res,400,'Nombre y precio válidos obligatorios.');const u=short(photo_url,500);if(!photoUrlOk(u))return fail(res,400,'La foto debe tener una dirección HTTPS.');const r=db.prepare('INSERT INTO products(seller_id,name,description,price_cents,category,photo_url) VALUES(?,?,?,?,?,?)').run(req.user.id,short(name,100),short(description,500),price_cents,short(category,40)||'Comida',u);res.status(201).json({id:r.lastInsertRowid});});
 APP.patch('/api/products/:id',auth,only('seller'),active,(req,res)=>{const {name,description,price_cents,category,photo_url,available}=req.body||{};if(short(name,100).length<2||!price(price_cents))return fail(res,400,'Nombre y precio válidos obligatorios.');const u=short(photo_url,500);if(!photoUrlOk(u))return fail(res,400,'URL de foto inválida.');const r=db.prepare('UPDATE products SET name=?,description=?,price_cents=?,category=?,photo_url=?,available=? WHERE id=? AND seller_id=?').run(short(name,100),short(description,500),price_cents,short(category,40)||'Comida',u,available?1:0,req.params.id,req.user.id);if(!r.changes)return fail(res,404,'Producto no encontrado.');res.json({ok:true});});
 APP.delete('/api/products/:id',auth,only('seller'),active,(req,res)=>{const r=db.prepare('DELETE FROM products WHERE id=? AND seller_id=?').run(req.params.id,req.user.id);if(!r.changes)return fail(res,404,'Producto no encontrado.');res.json({ok:true});});
-APP.post('/api/orders',auth,only('customer'),(req,res)=>{
+APP.post('/api/orders',auth,only('customer'),active,(req,res)=>{
  const {items,address,notes}=req.body||{};if(!Array.isArray(items)||!items.length||items.length>30||short(address,250).length<8)return fail(res,400,'Indica productos y dirección de entrega.');
  let seller=null,sum=0;const lines=[];for(const i of items){const id=Number(i.id),q=Number(i.qty);if(!Number.isSafeInteger(id)||!Number.isSafeInteger(q)||q<1||q>20)return fail(res,400,'Cantidad no válida.');const p=db.prepare(`SELECT p.*,u.access_status FROM products p JOIN users u ON p.seller_id=u.id WHERE p.id=? AND p.available=1`).get(id);if(!p||p.access_status!=='active')return fail(res,409,'Un producto ya no está disponible.');if(seller!==null&&seller!==p.seller_id)return fail(res,400,'Cada pedido debe ser de un solo negocio.');seller=p.seller_id;sum+=p.price_cents*q;lines.push({p,q});}
- if(sum>100000000)return fail(res,400,'Pedido demasiado grande.');const create=db.transaction(()=>{const o=db.prepare('INSERT INTO orders(customer_id,seller_id,address,notes,subtotal_cents) VALUES(?,?,?,?,?)').run(req.user.id,seller,short(address,250),short(notes,300),sum);for(const {p,q} of lines)db.prepare('INSERT INTO order_items(order_id,product_id,name,qty,unit_price_cents) VALUES(?,?,?,?,?)').run(o.lastInsertRowid,p.id,p.name,q,p.price_cents);return o.lastInsertRowid;});const id=create();orderNotice(id,'pending_payment');res.status(201).json({order:orderFull(id)});
+ if(sum<=1500)return fail(res,400,'El subtotal mínimo del pedido debe ser mayor a $15.00 para cubrir la comisión fija de Emprendemos.');if(sum>100000000)return fail(res,400,'Pedido demasiado grande.');const create=db.transaction(()=>{const o=db.prepare('INSERT INTO orders(customer_id,seller_id,address,notes,subtotal_cents) VALUES(?,?,?,?,?)').run(req.user.id,seller,short(address,250),short(notes,300),sum);for(const {p,q} of lines)db.prepare('INSERT INTO order_items(order_id,product_id,name,qty,unit_price_cents) VALUES(?,?,?,?,?)').run(o.lastInsertRowid,p.id,p.name,q,p.price_cents);return o.lastInsertRowid;});const id=create();orderNotice(id,'pending_payment');res.status(201).json({order:orderFull(id)});
 });
-APP.post('/api/orders/:id/demo-pay',auth,only('customer'),(req,res)=>{if(!demo()||mpEnabled())return fail(res,403,'Pago simulado deshabilitado cuando Mercado Pago de prueba está activo.');const o=db.prepare('SELECT * FROM orders WHERE id=? AND customer_id=?').get(req.params.id,req.user.id);if(!o||o.status!=='pending_payment')return fail(res,409,'Pedido no disponible para pagar.');changeStatus(o.id,'paid');orderNotice(o.id,'paid');res.json({order:orderFull(o.id),note:'Pago simulado: no se efectuó cargo.'});});
+APP.post('/api/orders/:id/demo-pay',auth,only('customer'),active,(req,res)=>{if(!demo()||mpEnabled())return fail(res,403,'Pago simulado deshabilitado cuando Mercado Pago de prueba está activo.');const o=db.prepare('SELECT * FROM orders WHERE id=? AND customer_id=?').get(req.params.id,req.user.id);if(!o||o.status!=='pending_payment')return fail(res,409,'Pedido no disponible para pagar.');changeStatus(o.id,'paid');orderNotice(o.id,'paid');res.json({order:orderFull(o.id),note:'Pago simulado: no se efectuó cargo.'});});
 APP.get('/api/orders',auth,(req,res)=>{let q,params=[];if(req.user.role==='customer'){q='SELECT id FROM orders WHERE customer_id=? ORDER BY id DESC';params=[req.user.id];}else if(req.user.role==='seller'){q='SELECT id FROM orders WHERE seller_id=? ORDER BY id DESC';params=[req.user.id];}else if(req.user.role==='driver'){q="SELECT id FROM orders WHERE driver_id=? OR (driver_id IS NULL AND status='preparing') ORDER BY id DESC";params=[req.user.id];}else {q='SELECT id FROM orders ORDER BY id DESC';}res.json({orders:db.prepare(q).all(...params).map(x=>{const o=orderFull(x.id);if(req.user.role==='driver'&&!o.driver_id){o.address='Dirección visible después de aceptar el pedido';o.customer_name='Cliente';o.notes='';}return o;})});});
 APP.post('/api/orders/:id/prepare',auth,only('seller'),active,(req,res)=>{const o=db.prepare('SELECT * FROM orders WHERE id=? AND seller_id=?').get(req.params.id,req.user.id);if(!o||o.status!=='paid')return fail(res,409,'Solo puedes comenzar pedidos pagados de tu negocio.');changeStatus(o.id,'preparing');orderNotice(o.id,'preparing');notifyAvailableDrivers(o.id);res.json({ok:true});});
 APP.post('/api/orders/:id/claim',auth,only('driver'),active,(req,res)=>{if(!isVerified(req.user.id))return fail(res,403,'Debes completar la verificación de identidad antes de aceptar entregas.');if(!vehicle(req.user.id))return fail(res,403,'Primero registra los datos de tu motocicleta.');const r=db.prepare("UPDATE orders SET driver_id=?,status='shipping',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='preparing' AND driver_id IS NULL").run(req.user.id,req.params.id);if(!r.changes)return fail(res,409,'Pedido no disponible.');orderNotice(Number(req.params.id),'shipping');res.json({ok:true});});
 APP.post('/api/orders/:id/doorstep',auth,only('driver'),active,(req,res)=>{const r=db.prepare("UPDATE orders SET status='doorstep',updated_at=CURRENT_TIMESTAMP WHERE id=? AND driver_id=? AND status='shipping'").run(req.params.id,req.user.id);if(!r.changes)return fail(res,409,'No puedes actualizar este pedido.');orderNotice(Number(req.params.id),'doorstep');res.json({ok:true});});
-APP.post('/api/orders/:id/delivered',auth,only('customer'),(req,res)=>{const o=db.prepare("SELECT * FROM orders WHERE id=? AND customer_id=? AND status='doorstep'").get(req.params.id,req.user.id);if(!o)return fail(res,409,'Primero debe aparecer En tu puerta.');const pay=settings().deliveryPay;const fn=db.transaction(()=>{changeStatus(o.id,'delivered');if(o.driver_id)db.prepare('INSERT OR IGNORE INTO settlements(order_id,driver_id,amount_cents,status) VALUES(?,?,?,?)').run(o.id,o.driver_id,Number.isSafeInteger(pay)&&pay>=0?pay:null,'unconfigured');});fn();orderNotice(o.id,'delivered');res.json({ok:true,note:'Pago a repartidor pendiente de configurar y liquidar.'});});
+APP.post('/api/orders/:id/delivered',auth,only('customer'),active,(req,res)=>{
+ const o=db.prepare("SELECT * FROM orders WHERE id=? AND customer_id=? AND status='doorstep'").get(req.params.id,req.user.id);
+ if(!o)return fail(res,409,'Primero debe aparecer En tu puerta.');
+ const commission=1500,sellerNet=o.subtotal_cents-commission,pay=settings().deliveryPay;
+ const fn=db.transaction(()=>{
+  changeStatus(o.id,'delivered');
+  db.prepare(`INSERT OR IGNORE INTO financial_ledger(order_id,user_id,entry_type,amount_cents,status,description)
+   VALUES(?,?,'seller_earning',?,'available','Venta neta después de comisión fija')`).run(o.id,o.seller_id,sellerNet);
+  db.prepare(`INSERT OR IGNORE INTO financial_ledger(order_id,user_id,entry_type,amount_cents,status,description)
+   VALUES(?,NULL,'platform_commission',?,'available','Comisión fija Emprendemos: $15.00')`).run(o.id,commission);
+  if(o.driver_id){
+   const configured=Number.isSafeInteger(pay)&&pay>=0;
+   db.prepare('INSERT OR IGNORE INTO settlements(order_id,driver_id,amount_cents,status) VALUES(?,?,?,?)')
+    .run(o.id,o.driver_id,configured?pay:null,configured?'pending':'unconfigured');
+   if(configured)db.prepare(`INSERT OR IGNORE INTO financial_ledger(order_id,user_id,entry_type,amount_cents,status,description)
+    VALUES(?,?,'driver_earning',?,'available','Pago de entrega configurado')`).run(o.id,o.driver_id,pay);
+  }
+ });
+ fn();orderNotice(o.id,'delivered');res.json({ok:true,note:'Pedido entregado. La ganancia del vendedor y la comisión fija de $15 quedaron registradas; la liquidación requiere un corte del administrador.'});
+});
 APP.post('/api/orders/:id/rate',auth,only('customer'),(req,res)=>{const stars=Number(req.body?.stars),comment=short(req.body?.comment,400);const o=db.prepare("SELECT * FROM orders WHERE id=? AND customer_id=? AND status='delivered' AND driver_id IS NOT NULL").get(req.params.id,req.user.id);if(!o||!Number.isInteger(stars)||stars<1||stars>5)return fail(res,400,'Calificación inválida.');try{db.prepare('INSERT INTO ratings(order_id,driver_id,customer_id,stars,comment) VALUES(?,?,?,?,?)').run(o.id,o.driver_id,req.user.id,stars,comment);queueEmail(o.driver_id,'rating:'+o.id,'Emprendemos · Nueva calificación',notice(`Recibiste una nueva calificación por el pedido #${o.id}.`));res.json({ok:true});}catch(e){if(e.code?.startsWith('SQLITE_CONSTRAINT'))return fail(res,409,'Ya calificaste este pedido.');throw e;}});
 APP.post('/api/orders/:id/report',auth,only('customer'),(req,res)=>{const reason=short(req.body?.reason,400);const o=db.prepare("SELECT * FROM orders WHERE id=? AND customer_id=? AND driver_id IS NOT NULL").get(req.params.id,req.user.id);if(!o||reason.length<10)return fail(res,400,'Escribe el problema de la entrega.');db.prepare('INSERT INTO incidents(order_id,driver_id,reporter_id,reason) VALUES(?,?,?,?)').run(o.id,o.driver_id,req.user.id,reason);notifyOperator('report:'+o.id+':'+Date.now(),'Emprendemos · Reporte de pedido',notice(`Se recibió un reporte del pedido #${o.id}. Revísalo en el panel.`));res.json({ok:true,note:'Reporte enviado a revisión. No se bloquea automáticamente al repartidor.'});});
 // Calificaciones propias del repartidor: sin nombre, correo ni dirección del cliente.
@@ -523,9 +581,97 @@ APP.get('/api/driver-stats',auth,only('driver'),(req,res)=>{const x=db.prepare('
 // Operación humana para seguridad, incidencias y pagos. No se habilita sin credenciales configuradas.
 const oe=process.env.OPERATOR_EMAIL?.trim().toLowerCase(),op=process.env.OPERATOR_PASSWORD;
 if(oe&&op&&op.length>=12){const existing=db.prepare('SELECT id FROM users WHERE email=?').get(oe);if(!existing)db.prepare("INSERT INTO users(name,email,password_hash,role,access_status) VALUES('Operación',?,?, 'operator','active')").run(oe,bcrypt.hashSync(op,12));}
-APP.get('/api/operator/overview',auth,only('operator'),(req,res)=>res.json({accounts:db.prepare("SELECT id,name,email,role,access_status FROM users WHERE role IN ('seller','driver') ORDER BY id DESC").all().map(a=>({...a,verification:a.role==='driver'?verification(a.id):null,vehicle:a.role==='driver'?vehicle(a.id):null})),incidents:db.prepare(`SELECT i.*,u.name AS driver_name FROM incidents i JOIN users u ON i.driver_id=u.id ORDER BY i.id DESC`).all(),settlements:db.prepare('SELECT * FROM settlements ORDER BY id DESC').all()}));
-APP.post('/api/operator/access/:id',auth,only('operator'),(req,res)=>{const status=req.body?.status;if(!['active','suspended','pending_payment'].includes(status))return fail(res,400,'Estado no válido.');const r=db.prepare("UPDATE users SET access_status=? WHERE id=? AND role IN ('seller','driver')").run(status,req.params.id);if(!r.changes)return fail(res,404,'Cuenta no encontrada.');queueEmail(Number(req.params.id),'access:'+req.params.id+':'+status+':'+Date.now(),'Emprendemos · Estado de acceso',notice(`El estado de tu cuenta cambió a: ${status}. Consulta tu panel.`));res.json({ok:true});});
-APP.post('/api/operator/incident/:id',auth,only('operator'),(req,res)=>{const status=req.body?.status;if(!['confirmed','dismissed'].includes(status))return fail(res,400,'Estado no válido.');const r=db.prepare('UPDATE incidents SET status=? WHERE id=?').run(status,req.params.id);if(!r.changes)return fail(res,404,'Reporte no encontrado.');const item=db.prepare('SELECT reporter_id FROM incidents WHERE id=?').get(req.params.id);if(item)queueEmail(item.reporter_id,'incident:'+req.params.id+':'+status,'Emprendemos · Reporte actualizado',notice(`Tu reporte #${req.params.id} cambió de estado. Revisa la plataforma.`));res.json({ok:true});});
+APP.get('/api/my-finances',auth,only('seller','driver'),active,(req,res)=>{
+ const rows=db.prepare(`SELECT
+  COALESCE(SUM(CASE WHEN status='available' THEN amount_cents ELSE 0 END),0) AS available_cents,
+  COALESCE(SUM(CASE WHEN status='in_cut' THEN amount_cents ELSE 0 END),0) AS in_cut_cents,
+  COALESCE(SUM(CASE WHEN status='settled' THEN amount_cents ELSE 0 END),0) AS settled_cents,
+  COALESCE(SUM(amount_cents),0) AS total_cents,COUNT(*) AS movements
+  FROM financial_ledger WHERE user_id=? AND entry_type IN ('seller_earning','driver_earning')`).get(req.user.id);
+ const history=db.prepare(`SELECT l.order_id,l.entry_type,l.amount_cents,l.status,l.created_at,
+  CASE WHEN i.id IS NULL THEN NULL ELSE i.cut_id END AS cut_id
+  FROM financial_ledger l LEFT JOIN financial_cut_items i ON i.ledger_id=l.id
+  WHERE l.user_id=? ORDER BY l.id DESC LIMIT 50`).all(req.user.id);
+ res.setHeader('Cache-Control','private, no-store');res.json({finance:rows,history,commission_cents:1500});
+});
+APP.get('/api/operator/overview',auth,only('operator'),(req,res)=>res.json({
+  accounts:db.prepare("SELECT id,name,email,role,access_status,phone,created_at FROM users WHERE role IN ('customer','seller','driver') ORDER BY id DESC").all().map(a=>({...a,verification:a.role==='driver'?verification(a.id):null,vehicle:a.role==='driver'?vehicle(a.id):null})),
+  incidents:db.prepare(`SELECT i.*,u.name AS driver_name FROM incidents i JOIN users u ON i.driver_id=u.id ORDER BY i.id DESC`).all(),
+  settlements:db.prepare('SELECT * FROM settlements ORDER BY id DESC').all(),
+  customerEvents:db.prepare(`SELECT e.*,c.name AS customer_name,o.name AS operator_name FROM customer_account_events e JOIN users c ON c.id=e.customer_id JOIN users o ON o.id=e.operator_id ORDER BY e.id DESC LIMIT 50`).all()
+ }));
+ APP.post('/api/operator/access/:id',auth,only('operator'),(req,res)=>{
+  const status=req.body?.status,reason=short(req.body?.reason,500);
+  if(!['active','suspended','pending_payment'].includes(status))return fail(res,400,'Estado no válido.');
+  const target=db.prepare("SELECT id FROM users WHERE id=? AND role IN ('seller','driver')").get(req.params.id);
+  if(!target)return fail(res,404,'Cuenta no encontrada.');
+  if(status==='suspended'&&reason.length<10)return fail(res,400,'Escribe un motivo de al menos 10 caracteres.');
+  db.prepare('UPDATE users SET access_status=? WHERE id=?').run(status,req.params.id);
+  queueEmail(Number(req.params.id),'access:'+req.params.id+':'+status+':'+Date.now(),'Emprendemos · Estado de acceso',notice(`El estado de tu cuenta cambió a: ${status}. Consulta tu panel.`));
+  res.json({ok:true});
+ });
+ APP.post('/api/operator/customer/:id/access',auth,only('operator'),(req,res)=>{
+  const status=req.body?.status,reason=short(req.body?.reason,500);
+  if(!['active','suspended'].includes(status))return fail(res,400,'Estado de cliente no válido.');
+  if(status==='suspended'&&reason.length<10)return fail(res,400,'Escribe un motivo de al menos 10 caracteres.');
+  const customer=db.prepare("SELECT id FROM users WHERE id=? AND role='customer'").get(req.params.id);
+  if(!customer)return fail(res,404,'Cliente no encontrado.');
+  const action=status==='suspended'?'suspended':'reactivated';
+  db.transaction(()=>{
+   db.prepare('UPDATE users SET access_status=? WHERE id=?').run(status,customer.id);
+   db.prepare('INSERT INTO customer_account_events(customer_id,operator_id,action,reason) VALUES(?,?,?,?)').run(customer.id,req.user.id,action,reason||'Reactivación administrativa.');
+  })();
+  queueEmail(customer.id,'customer-access:'+customer.id+':'+status+':'+Date.now(),'Emprendemos · Estado de tu cuenta',notice(status==='suspended'?`Tu cuenta fue suspendida. Motivo: ${reason}`:'Tu cuenta fue reactivada.'));
+  res.json({ok:true});
+ });
+ APP.get('/api/operator/finance',auth,only('operator'),(req,res)=>{
+  const balances=db.prepare(`SELECT u.id,u.name,u.email,u.role,
+   COALESCE(SUM(CASE WHEN l.status='available' THEN l.amount_cents ELSE 0 END),0) AS available_cents,
+   COALESCE(SUM(CASE WHEN l.status='in_cut' THEN l.amount_cents ELSE 0 END),0) AS in_cut_cents,
+   COALESCE(SUM(CASE WHEN l.status='settled' THEN l.amount_cents ELSE 0 END),0) AS settled_cents
+   FROM users u LEFT JOIN financial_ledger l ON l.user_id=u.id
+   WHERE u.role IN ('seller','driver') GROUP BY u.id ORDER BY u.role,u.name`).all();
+  const totals=db.prepare(`SELECT
+   COALESCE(SUM(CASE WHEN entry_type='platform_commission' THEN amount_cents ELSE 0 END),0) AS commissions_cents,
+   COALESCE(SUM(CASE WHEN status='available' AND user_id IS NOT NULL THEN amount_cents ELSE 0 END),0) AS payable_cents
+   FROM financial_ledger`).get();
+  const cuts=db.prepare(`SELECT c.*,u.name AS operator_name,COUNT(i.id) AS items_count,COALESCE(SUM(i.amount_cents),0) AS total_cents
+   FROM financial_cuts c JOIN users u ON u.id=c.created_by LEFT JOIN financial_cut_items i ON i.cut_id=c.id
+   GROUP BY c.id ORDER BY c.id DESC LIMIT 50`).all();
+  const cutItems=db.prepare(`SELECT i.*,u.name,u.email,u.role FROM financial_cut_items i JOIN users u ON u.id=i.user_id ORDER BY i.cut_id DESC,u.name`).all();
+  res.json({commission_cents:1500,balances,totals,cuts,cutItems});
+ });
+ APP.post('/api/operator/finance/cuts',auth,only('operator'),(req,res)=>{
+  const note=short(req.body?.note,200);
+  const tx=db.transaction(()=>{
+   const rows=db.prepare("SELECT * FROM financial_ledger WHERE user_id IS NOT NULL AND status='available' AND amount_cents>0 ORDER BY user_id,id").all();
+   if(!rows.length)return null;
+   const c=db.prepare('INSERT INTO financial_cuts(created_by,note) VALUES(?,?)').run(req.user.id,note);
+   const ins=db.prepare('INSERT INTO financial_cut_items(cut_id,ledger_id,user_id,amount_cents) VALUES(?,?,?,?)');
+   const upd=db.prepare("UPDATE financial_ledger SET status='in_cut' WHERE id=? AND status='available'");
+   for(const r of rows){ins.run(c.lastInsertRowid,r.id,r.user_id,r.amount_cents);upd.run(r.id);}
+   return Number(c.lastInsertRowid);
+  });
+  const id=tx();if(!id)return fail(res,409,'No hay ganancias disponibles para incluir en un corte.');
+  res.status(201).json({ok:true,cut_id:id});
+ });
+ APP.post('/api/operator/finance/cuts/:cutId/pay/:userId',auth,only('operator'),(req,res)=>{
+  const ref=short(req.body?.transfer_reference,120);
+  if(ref.length<4)return fail(res,400,'Registra la referencia de la transferencia.');
+  const tx=db.transaction(()=>{
+   const items=db.prepare("SELECT i.ledger_id,l.order_id,l.entry_type FROM financial_cut_items i JOIN financial_ledger l ON l.id=i.ledger_id WHERE i.cut_id=? AND i.user_id=? AND i.status='pending'").all(req.params.cutId,req.params.userId);
+   if(!items.length)return false;
+   db.prepare("UPDATE financial_cut_items SET status='paid',transfer_reference=?,paid_at=CURRENT_TIMESTAMP WHERE cut_id=? AND user_id=? AND status='pending'").run(ref,req.params.cutId,req.params.userId);
+   const update=db.prepare("UPDATE financial_ledger SET status='settled' WHERE id=? AND status='in_cut'");
+   for(const item of items){update.run(item.ledger_id);if(item.entry_type==='driver_earning')db.prepare("UPDATE settlements SET status='paid' WHERE order_id=? AND driver_id=?").run(item.order_id,req.params.userId);}
+   const pending=db.prepare("SELECT COUNT(*) n FROM financial_cut_items WHERE cut_id=? AND status='pending'").get(req.params.cutId).n;
+   if(!pending)db.prepare("UPDATE financial_cuts SET status='closed',closed_at=CURRENT_TIMESTAMP WHERE id=?").run(req.params.cutId);
+   return true;
+  });
+  if(!tx())return fail(res,409,'No hay movimientos pendientes para este beneficiario.');
+  res.json({ok:true});
+ });
+ APP.post('/api/operator/incident/:id',auth,only('operator'),(req,res)=>{const status=req.body?.status;if(!['confirmed','dismissed'].includes(status))return fail(res,400,'Estado no válido.');const r=db.prepare('UPDATE incidents SET status=? WHERE id=?').run(status,req.params.id);if(!r.changes)return fail(res,404,'Reporte no encontrado.');const item=db.prepare('SELECT reporter_id FROM incidents WHERE id=?').get(req.params.id);if(item)queueEmail(item.reporter_id,'incident:'+req.params.id+':'+status,'Emprendemos · Reporte actualizado',notice(`Tu reporte #${req.params.id} cambió de estado. Revisa la plataforma.`));res.json({ok:true});});
 APP.get('/api/operator/email-status',auth,only('operator'),(req,res)=>res.json({enabled:mailEnabled(),counts:db.prepare('SELECT status,COUNT(*) count FROM email_outbox GROUP BY status').all()}));
 APP.use('/api',(req,res)=>fail(res,404,'Ruta no encontrada.'));
 APP.use((err,req,res,next)=>{console.error(err);fail(res,500,'Error interno del servidor.');});
