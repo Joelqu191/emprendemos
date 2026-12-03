@@ -6,3 +6,16 @@
 .photo-preview img{display:block;width:100%;max-height:230px;object-fit:contain;border-radius:16px;margin:12px 0;background:#fff8ed}.photo-url-details{margin:8px 0 18px}.photo-url-details summary{cursor:pointer;color:#6b6259;font-size:.9rem}.photo-url-details .field{margin-top:12px}
 
 .identity-panel {margin-bottom:18px}.identity-form{display:grid;gap:12px;margin:15px 0}.identity-form input[type=file]{width:100%;max-width:100%}.driver-identity-card{display:flex;gap:12px;align-items:center;padding:12px;margin:12px 0;background:#fff6df;border:1px solid #f3dba2;border-radius:15px}.driver-avatar{height:76px;width:76px;object-fit:cover;border-radius:50%;border:2px solid #f4c768;flex-shrink:0}
+
+
+/* Centro financiero y tarjetas de resumen del panel de operación */
+.stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin:14px 0}
+.stats-grid>div{background:var(--soft,#f7f5ef);border:1px solid rgba(24,91,72,.10);border-radius:14px;padding:12px;min-width:0}
+.stats-grid h3{margin:5px 0 0;font-size:1.15rem;overflow-wrap:anywhere}
+#workspaceContent .panel .list-row{gap:12px;align-items:center}
+#workspaceContent .panel .list-row>div:first-child{min-width:0}
+#workspaceContent .panel .row-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+@media(max-width:560px){
+ #workspaceContent .panel .list-row{align-items:flex-start;flex-direction:column}
+ #workspaceContent .panel .row-actions{justify-content:flex-start}
+}
