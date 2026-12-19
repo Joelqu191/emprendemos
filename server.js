@@ -12,7 +12,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const ROOT=path.dirname(fileURLToPath(import.meta.url));
-const DATA=process.env.DATA_DIR||path.join(ROOT,'data'); fs.mkdirSync(DATA,{recursive:true});
+const DATA=process.env.DATA_DIR||process.env.RAILWAY_VOLUME_MOUNT_PATH||path.join(ROOT,'data'); fs.mkdirSync(DATA,{recursive:true});
 const UPLOADS=path.join(DATA,'product-images'); fs.mkdirSync(UPLOADS,{recursive:true});
 const db=new Database(path.join(DATA,'emprendemos.sqlite')); db.pragma('journal_mode=WAL'); db.pragma('foreign_keys=ON');
 db.exec(`
@@ -93,6 +93,7 @@ const columns=db.pragma('table_info(users)');
 if(!columns.some(c=>c.name==='customer_code'))db.exec('ALTER TABLE users ADD COLUMN customer_code TEXT');
 const APP=express(); APP.disable('x-powered-by'); APP.use(helmet({contentSecurityPolicy:{directives:{defaultSrc:["'self'"],scriptSrc:["'self'"],styleSrc:["'self'"],imgSrc:["'self'",'https:','data:'],connectSrc:["'self'"]}}})); APP.use(express.json({limit:'50kb'})); APP.use(cookieParser()); APP.use(express.static(path.join(ROOT,'public')));
 APP.use('/product-images',express.static(UPLOADS,{index:false,fallthrough:false,immutable:true,maxAge:'30d',setHeaders(res){res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Security-Policy',"default-src 'none'; sandbox");}}));
+APP.use('/api',(req,res,next)=>{res.setHeader('Cache-Control','no-store');next();});
 APP.use('/api',rateLimit({windowMs:60_000,limit:200,standardHeaders:'draft-7',legacyHeaders:false}));
 const authLimit=rateLimit({windowMs:15*60_000,limit:20,standardHeaders:'draft-7',legacyHeaders:false});
 const fail=(res,status,error)=>res.status(status).json({error});
@@ -105,7 +106,7 @@ const demo=()=>process.env.PAYMENTS_MODE!=='production';
 const settings=()=>({demo:demo(),sellerFee:process.env.SELLER_ACCESS_FEE_CENTS?Number(process.env.SELLER_ACCESS_FEE_CENTS):null,driverFee:process.env.DRIVER_ACCESS_FEE_CENTS?Number(process.env.DRIVER_ACCESS_FEE_CENTS):null,deliveryPay:process.env.DELIVERY_PAY_CENTS?Number(process.env.DELIVERY_PAY_CENTS):null});
 const userView=u=>({id:u.id,name:u.name,email:u.email,role:u.role,access_status:u.access_status,business_name:u.business_name,business_address:u.business_address,phone:u.phone,hours:u.hours,customer_code:u.role==='customer'?u.customer_code:null,verification:u.role==='driver'?verification(u.id):null,vehicle:u.role==='driver'?vehicle(u.id):null});
 function session(res,id){const t=crypto.randomBytes(32).toString('base64url');db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').run(tokenHash(t),id,Date.now()+30*86400000);res.cookie('emprendemos_session',t,{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',path:'/',maxAge:30*86400000});}
-function auth(req,res,next){const t=req.cookies.emprendemos_session;if(!t||typeof t!=='string')return fail(res,401,'Inicia sesión.');const u=db.prepare('SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token_hash=? AND s.expires_at>?').get(tokenHash(t),Date.now());if(!u)return fail(res,401,'Tu sesión terminó.');req.user=u;next();}
+function auth(req,res,next){const t=req.cookies.emprendemos_session;if(!t||typeof t!=='string')return fail(res,401,'Inicia sesión.');const u=db.prepare('SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token_hash=? AND s.expires_at>?').get(tokenHash(t),Date.now());if(!u)return fail(res,401,'Tu sesión terminó.');const now=Date.now();const hash=tokenHash(t);const row=db.prepare('SELECT expires_at FROM sessions WHERE token_hash=?').get(hash);if(row.expires_at-now<29*86400000){db.prepare('UPDATE sessions SET expires_at=? WHERE token_hash=?').run(now+30*86400000,hash);res.cookie('emprendemos_session',t,{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',path:'/',maxAge:30*86400000});}req.user=u;next();}
 const only=(...allowed)=>(req,res,next)=>allowed.includes(req.user.role)?next():fail(res,403,'No tienes permisos para realizar esta acción.');
 const active=(req,res,next)=>(req.user.role==='operator'||req.user.access_status==='active')?next():fail(res,403,'Tu cuenta está suspendida o no está habilitada. Contacta a soporte.');
 const changeStatus=(id,status)=>db.prepare('UPDATE orders SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(status,id);
