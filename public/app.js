@@ -30,6 +30,7 @@ function attachPushPane(){
 }
 
 const $=s=>document.querySelector(s);const $$=s=>Array.from(document.querySelectorAll(s));
+let refreshing=false;
 let me=null,config=null,products=[],filter='Todos',cart=[],sellerProducts=[],orders=[],workspaceTab='main';
 if(new URLSearchParams(location.search).get('panel')==='orders')workspaceTab='orders';
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -135,11 +136,34 @@ async function renderWorkspace(){if(!me)return;$('#workspace').classList.remove(
  area.innerHTML=`<div class="tabs"><button class="${workspaceTab==='main'?'active':''}" data-tab="main">${me.role==='seller'?'Mi menú':me.role==='driver'?'Mi actividad':'Mi cuenta'}</button><button class="${workspaceTab==='orders'?'active':''}" data-tab="orders">${me.role==='customer'?'Mis pedidos':me.role==='driver'?'Entregas disponibles':'Pedidos'}</button></div><div id="mainPane" class="${workspaceTab==='main'?'':'hidden'}">${pushPane()}${extra}</div><div id="ordersPane" class="${workspaceTab==='orders'?'':'hidden'}">${orders.length?orders.map(orderCard).join(''):'<div class="empty">Todavía no hay pedidos por aquí. 🌮</div>'}</div>`;
  $$('[data-tab]').forEach(b=>b.onclick=()=>{workspaceTab=b.dataset.tab;$('#mainPane').classList.toggle('hidden',workspaceTab!=='main');$('#ordersPane').classList.toggle('hidden',workspaceTab!=='orders');$$('[data-tab]').forEach(x=>x.classList.toggle('active',x.dataset.tab===workspaceTab))});$('#addProduct')?.addEventListener('click',()=>productEditor());$('#editProfile')?.addEventListener('click',profileModal);$$('[data-edit-product]').forEach(b=>b.onclick=()=>productEditor(sellerProducts.find(p=>p.id===Number(b.dataset.editProduct))));$$('[data-delete-product]').forEach(b=>b.onclick=handle(async()=>{if(!confirm('¿Eliminar este producto?'))return;await del('/products/'+b.dataset.deleteProduct);await loadProducts();renderWorkspace()}));bindOrders();bindIdentity();attachPushPane();}
 $$('[data-go]').forEach(b=>b.addEventListener('click',()=>go(b.dataset.go)));$$('[data-action="join"]').forEach(b=>b.onclick=join);$$('[data-role]').forEach(b=>b.onclick=()=>b.dataset.role==='customer'?go('explore'):authModal(b.dataset.role));$$('[data-category]').forEach(b=>b.onclick=()=>{filter=b.dataset.category;$$('[data-category]').forEach(x=>x.classList.toggle('selected',x===b));paintProducts()});$('#authBtn').onclick=handle(async()=>{if(!me){authModal();return}try{const reg=await navigator.serviceWorker?.getRegistration('/');const sub=await reg?.pushManager?.getSubscription();if(sub){await send('/push/unsubscribe',{endpoint:sub.endpoint});await sub.unsubscribe();}}catch(e){console.warn('No se pudo desactivar la suscripción al salir',e);}await send('/logout');me=null;cart=[];$('#workspace').classList.add('hidden');syncNav();toast('Sesión cerrada')});$('#modalBackdrop').onclick=close;$('#closeModal').onclick=close;window.addEventListener('keydown',e=>{if(e.key==='Escape')close()});$('#refreshProducts').onclick=handle(loadProducts);$('#refreshWorkspace').onclick=handle(refreshAccount);$('#homeLink').onclick=e=>{e.preventDefault();go('home')};
-handle(async()=>{const ret=new URLSearchParams(location.search).get('mp_return');if(ret){toast('Volviste de Mercado Pago. Abre Mis pedidos y pulsa Verificar pago; el retorno no confirma el cobro.');history.replaceState({},'',location.pathname+'?panel=orders');}await refreshAccount();config=await api('/config');if(!config.demo)$('#demoBanner').textContent='⚠️ Pagos aún no configurados: no se admiten pagos reales.';await loadProducts();await registerPushService()})();
-
-// Recuperar la cuenta desde el servidor, sin almacenar datos privados en el navegador.
-let refreshing=false;
-async function refreshAccount(){if(refreshing)return;refreshing=true;try{try{me=(await api('/me')).user;}catch(e){if(e.status!==401)throw e;me=null;$('#workspaceContent').replaceChildren();}syncNav();if(me)await renderWorkspace();}finally{refreshing=false;}}
+// Recuperar la sesión al arrancar, sin depender del foco de la pestaña.
+async function refreshAccount(){
+ if(refreshing)return;refreshing=true;
+ try{
+  if(!config)config=await api('/config');
+  try{me=(await api('/me')).user;}catch(e){if(e.status!==401)throw e;me=null;$('#workspaceContent').replaceChildren();}
+  syncNav();if(me)await renderWorkspace();
+ }finally{refreshing=false;}
+}
+async function startAccount(){
+ const button=$('#authBtn');button.disabled=true;button.textContent='Cargando…';
+ try{
+  for(let attempt=0;attempt<3;attempt++){
+   try{await refreshAccount();return;}catch(e){if(attempt===2)throw e;await new Promise(resolve=>setTimeout(resolve,700*(attempt+1)));}
+  }
+ }catch(e){toast(e.message);$('#workspaceContent').textContent=me?'No se pudo cargar el panel. Pulsa Actualizar para reintentar.':'';}
+ finally{button.disabled=false;syncNav();}
+}
+async function boot(){
+ const ret=new URLSearchParams(location.search).get('mp_return');
+ if(ret){toast('Volviste de Mercado Pago. Abre Mis pedidos y pulsa Verificar pago; el retorno no confirma el cobro.');history.replaceState({},'',location.pathname+'?panel=orders');}
+ await startAccount();
+ if(config&&!config.demo)$('#demoBanner').textContent='⚠️ Pagos aún no configurados: no se admiten pagos reales.';
+ handle(loadProducts)();registerPushService();
+}
+// Los eventos de foco son complementarios, no necesarios para el arranque.
 window.addEventListener('pageshow',e=>{if(e.persisted)handle(refreshAccount)();});
 window.addEventListener('online',handle(refreshAccount));
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('#modalLayer').classList.contains('hidden')&&!$('#workspaceContent').contains(document.activeElement))handle(refreshAccount)();});
+
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
