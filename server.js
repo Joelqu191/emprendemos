@@ -600,6 +600,25 @@ APP.get('/api/operator/overview',auth,only('operator'),(req,res)=>res.json({
   settlements:db.prepare('SELECT * FROM settlements ORDER BY id DESC').all(),
   customerEvents:db.prepare(`SELECT e.*,c.name AS customer_name,o.name AS operator_name FROM customer_account_events e JOIN users c ON c.id=e.customer_id JOIN users o ON o.id=e.operator_id ORDER BY e.id DESC LIMIT 50`).all()
  }));
+ db.exec(`CREATE TABLE IF NOT EXISTS seller_credential_events (id INTEGER PRIMARY KEY, seller_id INTEGER NOT NULL REFERENCES users(id), operator_id INTEGER NOT NULL REFERENCES users(id), email_changed INTEGER NOT NULL, password_changed INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
+ APP.post('/api/operator/seller/:id/credentials',auth,only('operator'),authLimit,(req,res)=>{
+  const {email,password='',confirmation='',operator_password}=req.body||{};
+  if(typeof operator_password!=='string'||!bcrypt.compareSync(operator_password,req.user.password_hash))return fail(res,403,'Contraseña del administrador incorrecta.');
+  const em=normalize(email).toLowerCase();
+  if(em.length>160||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em))return fail(res,400,'Correo no válido.');
+  if(typeof password!=='string'||password!==confirmation||(password&&(password.length<10||Buffer.byteLength(password,'utf8')>72)))return fail(res,400,'La nueva contraseña debe coincidir y tener al menos 10 caracteres y máximo 72 bytes.');
+  const target=db.prepare("SELECT * FROM users WHERE id=? AND role='seller'").get(req.params.id);
+  if(!target)return fail(res,404,'Vendedor no encontrado.');
+  if(db.prepare('SELECT id FROM users WHERE email=? AND id<>?').get(em,target.id))return fail(res,409,'El correo ya está registrado.');
+  const changed=em!==target.email;
+  if(!changed&&!password)return fail(res,400,'No hay cambios para guardar.');
+  db.transaction(()=>{
+   db.prepare('UPDATE users SET email=?,password_hash=? WHERE id=?').run(em,password?bcrypt.hashSync(password,12):target.password_hash,target.id);
+   db.prepare('DELETE FROM sessions WHERE user_id=?').run(target.id);
+   db.prepare('INSERT INTO seller_credential_events(seller_id,operator_id,email_changed,password_changed) VALUES(?,?,?,?)').run(target.id,req.user.id,Number(changed),Number(Boolean(password)));
+  })();
+  res.json({ok:true});
+ });
  APP.post('/api/operator/access/:id',auth,only('operator'),(req,res)=>{
   const status=req.body?.status,reason=short(req.body?.reason,500);
   if(!['active','suspended','pending_payment'].includes(status))return fail(res,400,'Estado no válido.');
