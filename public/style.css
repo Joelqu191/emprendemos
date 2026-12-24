@@ -33,3 +33,5 @@
 .order-alert-item:last-child{border-bottom:0}.order-alert-item p{margin:4px 0 0;color:var(--muted,#64748b);font-size:13px}
 .order-alert-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 22px;border-top:1px solid var(--line,#e5e7eb);font-size:12px;color:var(--muted,#64748b)}
 @media(max-width:560px){.order-alert-overlay{padding:10px}.order-alert-window{max-height:88vh;border-radius:16px}.order-alert-item{align-items:flex-start;flex-direction:column}.order-alert-item button{width:100%}.order-alert-foot{align-items:flex-start;flex-direction:column}.order-alert-head h2{font-size:19px}}
+
+.checkout-totals{margin:18px 0;padding:14px 16px;border:1px solid var(--line,#e5e7eb);border-radius:14px;background:var(--panel,#fff)}.checkout-total-row{display:flex;justify-content:space-between;gap:12px;padding:7px 0}.checkout-grand-total{border-top:1px solid var(--line,#e5e7eb);margin-top:6px;padding-top:13px;font-size:1.08rem}
