@@ -81,6 +81,11 @@ CREATE TABLE IF NOT EXISTS payment_records (
 
 // Verificación manual de repartidores. Archivos privados: nunca expuestos con express.static.
 const ID_DIR=path.join(DATA,'driver-identity');fs.mkdirSync(ID_DIR,{recursive:true});
+const PAYMENT_PROOF_DIR=path.join(DATA,'payment-proofs');fs.mkdirSync(PAYMENT_PROOF_DIR,{recursive:true});
+const cutItemCols=db.pragma('table_info(financial_cut_items)');
+for(const [n,t] of [['proof_file','TEXT'],['proof_mime','TEXT'],['proof_name','TEXT']])if(!cutItemCols.some(c=>c.name===n))db.exec(`ALTER TABLE financial_cut_items ADD COLUMN ${n} ${t}`);
+const proofUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:1},fileFilter(req,file,cb){if(!['image/jpeg','image/png','image/webp','application/pdf'].includes(file.mimetype))return cb(new Error('Solo se permiten imágenes JPG, PNG, WEBP o PDF.'));cb(null,true);}});
+function validProof(buf,mime){if(mime==='application/pdf')return buf.subarray(0,5).toString()==='%PDF-';if(mime==='image/jpeg')return buf[0]===255&&buf[1]===216&&buf[2]===255;if(mime==='image/png')return buf.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]));if(mime==='image/webp')return buf.toString('ascii',0,4)==='RIFF'&&buf.toString('ascii',8,12)==='WEBP';return false;}
 db.exec(`CREATE TABLE IF NOT EXISTS driver_verifications (
  driver_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
  photo_file TEXT, document_file TEXT,
@@ -667,7 +672,7 @@ APP.get('/api/my-finances',auth,only('seller','driver'),active,(req,res)=>{
   COALESCE(SUM(amount_cents),0) AS total_cents,COUNT(*) AS movements
   FROM financial_ledger WHERE user_id=? AND entry_type IN ('seller_earning','driver_earning')`).get(req.user.id);
  const history=db.prepare(`SELECT l.order_id,l.entry_type,l.amount_cents,l.status,l.created_at,
-  CASE WHEN i.id IS NULL THEN NULL ELSE i.cut_id END AS cut_id
+  i.cut_id,i.status AS payment_status,i.paid_at,i.proof_file IS NOT NULL AS has_proof,i.proof_name
   FROM financial_ledger l LEFT JOIN financial_cut_items i ON i.ledger_id=l.id
   WHERE l.user_id=? ORDER BY l.id DESC LIMIT 50`).all(req.user.id);
  res.setHeader('Cache-Control','private, no-store');res.json({finance:rows,history,commission_cents:1500,commission_per_unit_cents:1500});
@@ -735,7 +740,7 @@ APP.get('/api/operator/overview',auth,only('operator'),(req,res)=>res.json({
   const cuts=db.prepare(`SELECT c.*,u.name AS operator_name,COUNT(i.id) AS items_count,COALESCE(SUM(i.amount_cents),0) AS total_cents
    FROM financial_cuts c JOIN users u ON u.id=c.created_by LEFT JOIN financial_cut_items i ON i.cut_id=c.id
    GROUP BY c.id ORDER BY c.id DESC LIMIT 50`).all();
-  const cutItems=db.prepare(`SELECT i.*,u.name,u.email,u.role FROM financial_cut_items i JOIN users u ON u.id=i.user_id ORDER BY i.cut_id DESC,u.name`).all();
+  const cutItems=db.prepare(`SELECT i.*,i.proof_file IS NOT NULL AS has_proof,u.name,u.email,u.role FROM financial_cut_items i JOIN users u ON u.id=i.user_id ORDER BY i.cut_id DESC,u.name`).all();
   res.json({commission_cents:1500,commission_per_unit_cents:1500,balances,totals,cuts,cutItems});
  });
  APP.post('/api/operator/finance/cuts',auth,only('operator'),(req,res)=>{
@@ -752,21 +757,36 @@ APP.get('/api/operator/overview',auth,only('operator'),(req,res)=>res.json({
   const id=tx();if(!id)return fail(res,409,'No hay ganancias disponibles para incluir en un corte.');
   res.status(201).json({ok:true,cut_id:id});
  });
- APP.post('/api/operator/finance/cuts/:cutId/pay/:userId',auth,only('operator'),(req,res)=>{
-  const ref=short(req.body?.transfer_reference,120);
-  if(ref.length<4)return fail(res,400,'Registra la referencia de la transferencia.');
+ APP.post('/api/operator/finance/cuts/:cutId/pay/:userId',auth,only('operator'),(req,res,next)=>{
+  proofUpload.single('proof')(req,res,err=>{if(!err)return next();if(err instanceof multer.MulterError)return fail(res,400,err.code==='LIMIT_FILE_SIZE'?'El comprobante no puede superar 5 MB.':'No se pudo recibir el comprobante.');return fail(res,400,err.message||'Archivo no válido.');});
+ },(req,res)=>{
+  const file=req.file;
+  if(!file||!validProof(file.buffer,file.mimetype))return fail(res,400,'Adjunta un comprobante válido en imagen o PDF.');
+  const cutId=Number(req.params.cutId),userId=Number(req.params.userId);
+  const pending=db.prepare("SELECT i.id FROM financial_cut_items i WHERE i.cut_id=? AND i.user_id=? AND i.status='pending'").all(cutId,userId);
+  if(!pending.length)return fail(res,409,'No hay movimientos pendientes para este beneficiario.');
+  const ext=file.mimetype==='application/pdf'?'.pdf':file.mimetype==='image/png'?'.png':file.mimetype==='image/webp'?'.webp':'.jpg';
+  const name=crypto.randomUUID()+ext, target=path.join(PAYMENT_PROOF_DIR,name);
+  fs.writeFileSync(target,file.buffer,{flag:'wx',mode:0o600});
   const tx=db.transaction(()=>{
-   const items=db.prepare("SELECT i.ledger_id,l.order_id,l.entry_type FROM financial_cut_items i JOIN financial_ledger l ON l.id=i.ledger_id WHERE i.cut_id=? AND i.user_id=? AND i.status='pending'").all(req.params.cutId,req.params.userId);
+   const items=db.prepare("SELECT i.ledger_id,l.order_id,l.entry_type FROM financial_cut_items i JOIN financial_ledger l ON l.id=i.ledger_id WHERE i.cut_id=? AND i.user_id=? AND i.status='pending'").all(cutId,userId);
    if(!items.length)return false;
-   db.prepare("UPDATE financial_cut_items SET status='paid',transfer_reference=?,paid_at=CURRENT_TIMESTAMP WHERE cut_id=? AND user_id=? AND status='pending'").run(ref,req.params.cutId,req.params.userId);
+   db.prepare("UPDATE financial_cut_items SET status='paid',proof_file=?,proof_mime=?,proof_name=?,paid_at=CURRENT_TIMESTAMP WHERE cut_id=? AND user_id=? AND status='pending'").run(name,file.mimetype,short(file.originalname,120),cutId,userId);
    const update=db.prepare("UPDATE financial_ledger SET status='settled' WHERE id=? AND status='in_cut'");
-   for(const item of items){update.run(item.ledger_id);if(item.entry_type==='driver_earning')db.prepare("UPDATE settlements SET status='paid' WHERE order_id=? AND driver_id=?").run(item.order_id,req.params.userId);}
-   const pending=db.prepare("SELECT COUNT(*) n FROM financial_cut_items WHERE cut_id=? AND status='pending'").get(req.params.cutId).n;
-   if(!pending)db.prepare("UPDATE financial_cuts SET status='closed',closed_at=CURRENT_TIMESTAMP WHERE id=?").run(req.params.cutId);
+   for(const item of items){update.run(item.ledger_id);if(item.entry_type==='driver_earning')db.prepare("UPDATE settlements SET status='paid' WHERE order_id=? AND driver_id=?").run(item.order_id,userId);}
+   const pendingCount=db.prepare("SELECT COUNT(*) n FROM financial_cut_items WHERE cut_id=? AND status='pending'").get(cutId).n;
+   if(!pendingCount)db.prepare("UPDATE financial_cuts SET status='closed',closed_at=CURRENT_TIMESTAMP WHERE id=?").run(cutId);
    return true;
   });
-  if(!tx())return fail(res,409,'No hay movimientos pendientes para este beneficiario.');
+  if(!tx()){fs.unlinkSync(target);return fail(res,409,'No hay movimientos pendientes para este beneficiario.');}
   res.json({ok:true});
+ });
+ APP.get('/api/finance/proof/:itemId',auth,(req,res)=>{
+  const item=db.prepare(`SELECT i.user_id,i.proof_file,i.proof_mime,i.proof_name FROM financial_cut_items i WHERE i.id=?`).get(req.params.itemId);
+  if(!item||!item.proof_file)return fail(res,404,'Comprobante no encontrado.');
+  if(req.user.role!=='operator'&&req.user.id!==item.user_id)return fail(res,403,'No tienes permiso para consultar este comprobante.');
+  const file=path.join(PAYMENT_PROOF_DIR,item.proof_file);if(!fs.existsSync(file))return fail(res,404,'El archivo ya no está disponible.');
+  res.setHeader('Content-Type',item.proof_mime||'application/octet-stream');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Disposition',`inline; filename="${encodeURIComponent(item.proof_name||'comprobante')}"`);res.sendFile(file);
  });
  APP.post('/api/operator/incident/:id',auth,only('operator'),(req,res)=>{const status=req.body?.status;if(!['confirmed','dismissed'].includes(status))return fail(res,400,'Estado no válido.');const r=db.prepare('UPDATE incidents SET status=? WHERE id=?').run(status,req.params.id);if(!r.changes)return fail(res,404,'Reporte no encontrado.');const item=db.prepare('SELECT reporter_id FROM incidents WHERE id=?').get(req.params.id);if(item)queueEmail(item.reporter_id,'incident:'+req.params.id+':'+status,'Emprendemos · Reporte actualizado',notice(`Tu reporte #${req.params.id} cambió de estado. Revisa la plataforma.`));res.json({ok:true});});
 APP.get('/api/operator/email-status',auth,only('operator'),(req,res)=>res.json({enabled:mailEnabled(),counts:db.prepare('SELECT status,COUNT(*) count FROM email_outbox GROUP BY status').all()}));
