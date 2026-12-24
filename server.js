@@ -544,6 +544,25 @@ APP.post('/api/orders',auth,only('customer'),active,(req,res)=>{
  let seller=null,sum=0;const lines=[];for(const i of items){const id=Number(i.id),q=Number(i.qty);if(!Number.isSafeInteger(id)||!Number.isSafeInteger(q)||q<1||q>20)return fail(res,400,'Cantidad no válida.');const p=db.prepare(`SELECT p.*,u.access_status FROM products p JOIN users u ON p.seller_id=u.id WHERE p.id=? AND p.available=1`).get(id);if(!p||p.access_status!=='active')return fail(res,409,'Un producto ya no está disponible.');if(seller!==null&&seller!==p.seller_id)return fail(res,400,'Cada pedido debe ser de un solo negocio.');seller=p.seller_id;sum+=p.price_cents*q;lines.push({p,q});}
  if(sum<=1500)return fail(res,400,'El subtotal mínimo del pedido debe ser mayor a $15.00 para cubrir la comisión fija de Emprendemos.');if(sum>100000000)return fail(res,400,'Pedido demasiado grande.');const create=db.transaction(()=>{const o=db.prepare('INSERT INTO orders(customer_id,seller_id,address,notes,delivery_details,delivery_reference,contact_phone,subtotal_cents) VALUES(?,?,?,?,?,?,?,?)').run(req.user.id,seller,short(address,250),short(notes,300),short(delivery_details,300),short(delivery_reference,300),contactPhone,sum);for(const {p,q} of lines)db.prepare('INSERT INTO order_items(order_id,product_id,name,qty,unit_price_cents) VALUES(?,?,?,?,?)').run(o.lastInsertRowid,p.id,p.name,q,p.price_cents);return o.lastInsertRowid;});const id=create();orderNotice(id,'pending_payment');res.status(201).json({order:orderFull(id)});
 });
+APP.delete('/api/orders/:id',auth,only('customer'),active,(req,res)=>{
+ const id=Number(req.params.id);
+ if(!Number.isSafeInteger(id)||id<1)return fail(res,400,'Pedido no válido.');
+ const order=db.prepare('SELECT id,status FROM orders WHERE id=? AND customer_id=?').get(id,req.user.id);
+ if(!order)return fail(res,404,'Pedido no encontrado.');
+ if(order.status!=='pending_payment')return fail(res,409,'Solo puedes eliminar pedidos que todavía no han sido pagados.');
+ const paid=db.prepare("SELECT 1 FROM payment_records WHERE order_id=? AND status='paid'").get(id);
+ if(paid)return fail(res,409,'Este pedido ya tiene un pago registrado y no puede eliminarse.');
+ const remove=db.transaction(()=>{
+  // Elimina primero los registros dependientes del pedido para respetar las claves foráneas.
+  db.prepare('DELETE FROM mp_test_orders WHERE order_id=?').run(id);
+  db.prepare('DELETE FROM payment_records WHERE order_id=?').run(id);
+  db.prepare('DELETE FROM order_items WHERE order_id=?').run(id);
+  const result=db.prepare("DELETE FROM orders WHERE id=? AND customer_id=? AND status='pending_payment'").run(id,req.user.id);
+  if(!result.changes)throw new Error('El pedido cambió de estado y ya no se puede eliminar.');
+ });
+ try{remove();res.json({ok:true,message:'Pedido eliminado.'});}
+ catch(e){if(e.message.includes('cambió de estado'))return fail(res,409,e.message);throw e;}
+});
 APP.post('/api/orders/:id/demo-pay',auth,only('customer'),active,(req,res)=>{if(!demo()||mpEnabled())return fail(res,403,'Pago simulado deshabilitado cuando Mercado Pago de prueba está activo.');const o=db.prepare('SELECT * FROM orders WHERE id=? AND customer_id=?').get(req.params.id,req.user.id);if(!o||o.status!=='pending_payment')return fail(res,409,'Pedido no disponible para pagar.');changeStatus(o.id,'paid');orderNotice(o.id,'paid');res.json({order:orderFull(o.id),note:'Pago simulado: no se efectuó cargo.'});});
 APP.get('/api/orders',auth,(req,res)=>{let q,params=[];if(req.user.role==='customer'){q='SELECT id FROM orders WHERE customer_id=? ORDER BY id DESC';params=[req.user.id];}else if(req.user.role==='seller'){q='SELECT id FROM orders WHERE seller_id=? ORDER BY id DESC';params=[req.user.id];}else if(req.user.role==='driver'){q="SELECT id FROM orders WHERE driver_id=? OR (driver_id IS NULL AND status='preparing') ORDER BY id DESC";params=[req.user.id];}else {q='SELECT id FROM orders ORDER BY id DESC';}res.json({orders:db.prepare(q).all(...params).map(x=>{const o=orderFull(x.id);if(req.user.role==='driver'&&!o.driver_id){o.address='Dirección visible después de aceptar el pedido';o.customer_name='Cliente';o.notes='';o.delivery_details='';o.delivery_reference='';o.contact_phone='';}return o;})});});
 APP.post('/api/orders/:id/prepare',auth,only('seller'),active,(req,res)=>{const o=db.prepare('SELECT * FROM orders WHERE id=? AND seller_id=?').get(req.params.id,req.user.id);if(!o||o.status!=='paid')return fail(res,409,'Solo puedes comenzar pedidos pagados de tu negocio.');changeStatus(o.id,'preparing');orderNotice(o.id,'preparing');notifyAvailableDrivers(o.id);res.json({ok:true});});
