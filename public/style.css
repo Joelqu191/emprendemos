@@ -19,3 +19,17 @@
  #workspaceContent .panel .list-row{align-items:flex-start;flex-direction:column}
  #workspaceContent .panel .row-actions{justify-content:flex-start}
 }
+
+
+/* Ventana superpuesta y acumulable de nuevos pedidos */
+.order-alert-overlay{position:fixed;inset:0;z-index:10000;background:rgba(15,23,42,.62);display:flex;align-items:center;justify-content:center;padding:18px;backdrop-filter:blur(3px)}
+.order-alert-window{width:min(620px,100%);max-height:min(82vh,760px);overflow:hidden;background:var(--panel,#fff);color:var(--text,#172033);border:1px solid rgba(255,255,255,.35);border-radius:20px;box-shadow:0 24px 80px rgba(0,0,0,.3);display:flex;flex-direction:column}
+.order-alert-head{display:flex;justify-content:space-between;align-items:center;padding:22px 24px 16px;border-bottom:1px solid var(--line,#e5e7eb)}
+.order-alert-kicker{font-size:11px;font-weight:800;letter-spacing:.12em;color:var(--accent,#d97706)}
+.order-alert-head h2{margin:7px 0 3px;font-size:22px}.order-alert-head p{margin:0;color:var(--muted,#64748b);font-size:13px}
+.order-alert-count{display:grid;place-items:center;min-width:42px;height:42px;padding:0 10px;border-radius:50%;background:#f59e0b;color:#241300;font-weight:900;font-size:18px}
+.order-alert-list{padding:10px 20px;overflow:auto}
+.order-alert-item{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:15px 4px;border-bottom:1px solid var(--line,#e5e7eb)}
+.order-alert-item:last-child{border-bottom:0}.order-alert-item p{margin:4px 0 0;color:var(--muted,#64748b);font-size:13px}
+.order-alert-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 22px;border-top:1px solid var(--line,#e5e7eb);font-size:12px;color:var(--muted,#64748b)}
+@media(max-width:560px){.order-alert-overlay{padding:10px}.order-alert-window{max-height:88vh;border-radius:16px}.order-alert-item{align-items:flex-start;flex-direction:column}.order-alert-item button{width:100%}.order-alert-foot{align-items:flex-start;flex-direction:column}.order-alert-head h2{font-size:19px}}

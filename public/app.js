@@ -63,7 +63,7 @@ function statusBar(o){const current=steps.indexOf(o.status);return `<div class="
 function orderActions(o){if(me.role==='customer'){if(o.status==='pending_payment')return `${config?.mercadopagoTest
  ? `<button class="pill primary tiny" data-mp-pay="${o.id}">💳 Pagar con Mercado Pago (PRUEBA)</button> <button class="pill outline tiny" data-mp-check="${o.id}">Verificar pago</button>`
  : `<span class="muted small-text">Pago digital no disponible temporalmente. Mercado Pago debe configurarse en Railway.</span>`} <button class="pill outline tiny" data-delete-order="${o.id}">🗑️ Eliminar pedido</button>`;if(o.status==='doorstep')return `<button class="pill primary tiny" data-delivered="${o.id}">Confirmar que recibí el pedido ✅</button>`;if(o.status==='delivered'&&o.driver_id&&!o.rated)return `<button class="pill outline tiny" data-rate="${o.id}">⭐ Calificar repartidor</button>`;return ''}if(me.role==='seller'&&o.status==='paid')return `<button class="pill primary tiny" data-prepare="${o.id}">Comenzar preparación 👩‍🍳</button>`;if(me.role==='driver'&&me.verification?.status==='approved'&&o.status==='preparing'&&!o.driver_id)return `<button class="pill primary tiny" data-claim="${o.id}">Aceptar entrega 🛵</button>`;if(me.role==='driver'&&o.driver_id===me.id&&o.status==='shipping')return `<button class="pill primary tiny" data-doorstep="${o.id}">Marcar: En tu puerta 🚪</button>`;return ''}
-function orderCard(o){return `<div class="panel order-group"><div class="panel-head"><div><h3>Pedido #${o.id}</h3><span class="muted small-text">${esc(o.created_at)} · ${esc(o.seller_name)}</span></div><span class="status ${esc(o.status)}">${esc(statuses[o.status]||o.status)}</span></div>${statusBar(o)}<div class="small-text">${o.items.map(i=>`${i.qty} × ${esc(i.name)} (${money(i.unit_price_cents)})`).join(' · ')}</div><p><b>Total de productos: ${money(o.subtotal_cents)}</b></p><p class="muted small-text">📍 <b>Domicilio:</b> ${esc(o.address)} ${o.driver_name?' · 🛵 '+esc(o.driver_name):''}</p>${o.delivery_details?`<p class="muted small-text">🏠 <b>Detalles del domicilio:</b> ${esc(o.delivery_details)}</p>`:''}${o.delivery_reference?`<p class="muted small-text">🧭 <b>Referencia:</b> ${esc(o.delivery_reference)}</p>`:''}${o.contact_phone?`<p class="muted small-text">☎️ <b>Contacto:</b> ${esc(o.contact_phone)}</p>`:''}${o.notes?`<p class="muted small-text">Referencias del domicilio: ${esc(o.notes)}</p>`:''}${me.role==='customer'&&o.driver_id&&o.driver_verified?`<div class="driver-identity-card"><img class="driver-avatar" src="/api/driver/photo/${o.driver_id}" alt="Fotografía del repartidor"><div><b>Tu repartidor: ${esc(o.driver_name)}</b><br><small>Identidad revisada por Emprendemos</small><br>${o.driver_vehicle?`<small>🏍️ ${esc(o.driver_vehicle.brand)} ${esc(o.driver_vehicle.model)} · Color: ${esc(o.driver_vehicle.color)} · Placas: ${esc(o.driver_vehicle.plate)}</small><br>`:`<small>🏍️ Datos de motocicleta no disponibles</small><br>`}<button class="pill outline tiny" data-identity-report="${o.id}">No coincide con quien llegó</button></div></div>`:''}<div class="row-actions">${orderActions(o)}${me.role==='customer'&&o.driver_id?`<button class="pill outline tiny" data-report="${o.id}">Reportar problema</button>`:''}</div></div>`}
+function orderCard(o){return `<div class="panel order-group" data-order-card="${o.id}"><div class="panel-head"><div><h3>Pedido #${o.id}</h3><span class="muted small-text">${esc(o.created_at)} · ${esc(o.seller_name)}</span></div><span class="status ${esc(o.status)}">${esc(statuses[o.status]||o.status)}</span></div>${statusBar(o)}<div class="small-text">${o.items.map(i=>`${i.qty} × ${esc(i.name)} (${money(i.unit_price_cents)})`).join(' · ')}</div><p><b>Total de productos: ${money(o.subtotal_cents)}</b></p><p class="muted small-text">📍 <b>Domicilio:</b> ${esc(o.address)} ${o.driver_name?' · 🛵 '+esc(o.driver_name):''}</p>${o.delivery_details?`<p class="muted small-text">🏠 <b>Detalles del domicilio:</b> ${esc(o.delivery_details)}</p>`:''}${o.delivery_reference?`<p class="muted small-text">🧭 <b>Referencia:</b> ${esc(o.delivery_reference)}</p>`:''}${o.contact_phone?`<p class="muted small-text">☎️ <b>Contacto:</b> ${esc(o.contact_phone)}</p>`:''}${o.notes?`<p class="muted small-text">Referencias del domicilio: ${esc(o.notes)}</p>`:''}${me.role==='customer'&&o.driver_id&&o.driver_verified?`<div class="driver-identity-card"><img class="driver-avatar" src="/api/driver/photo/${o.driver_id}" alt="Fotografía del repartidor"><div><b>Tu repartidor: ${esc(o.driver_name)}</b><br><small>Identidad revisada por Emprendemos</small><br>${o.driver_vehicle?`<small>🏍️ ${esc(o.driver_vehicle.brand)} ${esc(o.driver_vehicle.model)} · Color: ${esc(o.driver_vehicle.color)} · Placas: ${esc(o.driver_vehicle.plate)}</small><br>`:`<small>🏍️ Datos de motocicleta no disponibles</small><br>`}<button class="pill outline tiny" data-identity-report="${o.id}">No coincide con quien llegó</button></div></div>`:''}<div class="row-actions">${orderActions(o)}${me.role==='customer'&&o.driver_id?`<button class="pill outline tiny" data-report="${o.id}">Reportar problema</button>`:''}</div></div>`}
 function bindOrders(){
  $$('[data-delete-order]').forEach(b=>b.onclick=handle(async()=>{
   if(!confirm('¿Seguro que deseas eliminar este pedido? Esta acción no se puede deshacer.'))return;
@@ -131,6 +131,61 @@ function operatorPanel(data,finance){
  <div class="panel"><h3>🧾 Historial de cortes</h3>${cutCards||'<p class="muted">Todavía no se han generado cortes.</p>'}</div>
  <div class="panel"><h3>💵 Pagos a repartidores</h3><p>Las ganancias de reparto se calculan cuando se configura DELIVERY_PAY_CENTS en Railway. El registro de entrega no constituye una transferencia realizada.</p></div>`;
 }
+
+// Alertas acumulables de pedidos nuevos para vendedores y repartidores.
+const pendingOrderAlerts = new Map();
+const attendedOrderAlerts = new Set();
+let orderAlertPollBusy = false;
+function orderAlertEligible(o){
+ if(!me)return false;
+ if(me.role==='seller')return o.status==='paid';
+ if(me.role==='driver')return o.status==='preparing'&&!o.driver_id;
+ return false;
+}
+function renderOrderAlerts(){
+ const old=document.getElementById('orderAlertOverlay');
+ if(old)old.remove();
+ if(!pendingOrderAlerts.size)return;
+ const items=[...pendingOrderAlerts.values()].sort((a,b)=>Number(a.id)-Number(b.id));
+ const overlay=document.createElement('div');
+ overlay.id='orderAlertOverlay';
+ overlay.className='order-alert-overlay';
+ overlay.innerHTML=`<section class="order-alert-window" role="dialog" aria-modal="true" aria-labelledby="orderAlertTitle">
+  <div class="order-alert-head"><div><span class="order-alert-kicker">EMPRENDEMOS · PEDIDOS</span><h2 id="orderAlertTitle">Tienes pedidos por atender</h2><p>${items.length} ${items.length===1?'pedido pendiente':'pedidos pendientes'}</p></div><span class="order-alert-count">${items.length}</span></div>
+  <div class="order-alert-list">${items.map(o=>`<article class="order-alert-item"><div><b>Pedido #${esc(o.id)}</b><p>${esc(o.customer_name||'Nuevo pedido')} · ${o.status==='paid'?'Esperando que el negocio lo prepare':'Disponible para reparto'}</p></div><button class="pill primary" data-attend-order="${Number(o.id)}">Atender pedido</button></article>`).join('')}</div>
+  <div class="order-alert-foot"><span>La alerta se quitará al abrir cada pedido para atenderlo.</span><button class="pill outline" id="closeOrderAlerts">Ver después</button></div>
+ </section>`;
+ document.body.append(overlay);
+ overlay.querySelectorAll('[data-attend-order]').forEach(btn=>btn.addEventListener('click',()=>{
+  const id=Number(btn.dataset.attendOrder);
+  pendingOrderAlerts.delete(id);attendedOrderAlerts.add(id);
+  overlay.remove();
+  workspaceTab='orders';
+  renderWorkspace().then(()=>{
+   const tab=document.querySelector('[data-tab="orders"]');tab?.click();
+   const card=[...document.querySelectorAll('[data-order-card]')].find(x=>Number(x.dataset.orderCard)===id);
+   card?.scrollIntoView({behavior:'smooth',block:'center'});
+   renderOrderAlerts();
+  });
+ }));
+ overlay.querySelector('#closeOrderAlerts')?.addEventListener('click',()=>overlay.remove());
+}
+async function pollOrderAlerts(){
+ if(orderAlertPollBusy||!me||!['seller','driver'].includes(me.role)||document.hidden)return;
+ orderAlertPollBusy=true;
+ try{
+  const data=await api('/orders');
+  for(const o of data.orders||[]){
+   const id=Number(o.id);
+   if(orderAlertEligible(o)&&!attendedOrderAlerts.has(id))pendingOrderAlerts.set(id,o);
+   else if(!orderAlertEligible(o))pendingOrderAlerts.delete(id);
+  }
+  renderOrderAlerts();
+ }catch(e){console.warn('No se pudieron actualizar las alertas de pedidos',e);}
+ finally{orderAlertPollBusy=false;}
+}
+setInterval(pollOrderAlerts,8000);
+
 async function renderWorkspace(){if(!me)return;$('#workspace').classList.remove('hidden');$('#workspaceTitle').textContent={customer:'Mis pedidos y compras',seller:'Mi negocio',driver:'Mis entregas',operator:'Panel de operación'}[me.role];const area=$('#workspaceContent');if((me.role==='seller'||me.role==='driver')&&me.access_status!=='active'){area.innerHTML=pushPane()+(me.role==='driver'?identityPanel():'')+accessPanel();attachPushPane();bindIdentity();$('#demoActivate')?.addEventListener('click',handle(async()=>{await send('/demo-access');me=(await api('/me')).user;toast('Acceso de demostración activado');renderWorkspace()}));return}
  if(me.role==='seller')sellerProducts=(await api('/my-products')).products;
  if(me.role==='operator'){const [d,finance]=await Promise.all([api('/operator/overview'),api('/operator/finance')]);area.innerHTML=pushPane()+operatorPanel(d,finance);attachPushPane();
@@ -147,7 +202,7 @@ async function renderWorkspace(){if(!me)return;$('#workspace').classList.remove(
  $$('[data-incident]').forEach(b=>b.onclick=handle(async()=>{await send('/operator/incident/'+b.dataset.incident,{status:b.dataset.resolution});toast('Reporte actualizado');renderWorkspace()}));return}
  const d=await api('/orders');orders=d.orders;let extra='';if(me.role==='seller'){const finances=await api('/my-finances');extra=sellerPanel()+personalFinancePanel(finances);}if(me.role==='driver'){const stats=(await api('/driver-stats')).stats;const reviews=(await api('/driver-reviews')).reviews;const finances=await api('/my-finances');extra=identityPanel()+driverPanel(stats)+driverReviewsPanel(reviews)+personalFinancePanel(finances)}if(me.role==='customer')extra=`<div class="panel"><h3>👤 Mi cuenta de cliente</h3><p>Teléfono: ${esc(me.phone||'Sin teléfono')}</p><p>Domicilio: ${esc(me.home_address||'Sin domicilio')}</p><button id="editCustomerProfile" class="pill outline tiny">Editar teléfono y domicilio</button><p>Tu código personal: <b>${esc(me.customer_code||'Pendiente')}</b></p><p class="muted small-text">Guarda tu código para identificar tus pedidos. No compartas tu contraseña.</p></div><div class="notice soft">🛍️ Explora el catálogo para hacer tu primer pedido. El pago de esta versión es únicamente de prueba.</div>`;
  area.innerHTML=`<div class="tabs"><button class="${workspaceTab==='main'?'active':''}" data-tab="main">${me.role==='seller'?'Mi menú':me.role==='driver'?'Mi actividad':'Mi cuenta'}</button><button class="${workspaceTab==='orders'?'active':''}" data-tab="orders">${me.role==='customer'?'Mis pedidos':me.role==='driver'?'Entregas disponibles':'Pedidos'}</button></div><div id="mainPane" class="${workspaceTab==='main'?'':'hidden'}">${pushPane()}${extra}</div><div id="ordersPane" class="${workspaceTab==='orders'?'':'hidden'}">${orders.length?orders.map(orderCard).join(''):'<div class="empty">Todavía no hay pedidos por aquí. 🌮</div>'}</div>`;
- $$('[data-tab]').forEach(b=>b.onclick=()=>{workspaceTab=b.dataset.tab;$('#mainPane').classList.toggle('hidden',workspaceTab!=='main');$('#ordersPane').classList.toggle('hidden',workspaceTab!=='orders');$$('[data-tab]').forEach(x=>x.classList.toggle('active',x.dataset.tab===workspaceTab))});$('#addProduct')?.addEventListener('click',()=>productEditor());$('#editCustomerProfile')?.addEventListener('click',customerProfileModal);$('#editProfile')?.addEventListener('click',profileModal);$$('[data-edit-product]').forEach(b=>b.onclick=()=>productEditor(sellerProducts.find(p=>p.id===Number(b.dataset.editProduct))));$$('[data-delete-product]').forEach(b=>b.onclick=handle(async()=>{if(!confirm('¿Eliminar este producto?'))return;await del('/products/'+b.dataset.deleteProduct);await loadProducts();renderWorkspace()}));bindOrders();bindIdentity();attachPushPane();}
+ $$('[data-tab]').forEach(b=>b.onclick=()=>{workspaceTab=b.dataset.tab;$('#mainPane').classList.toggle('hidden',workspaceTab!=='main');$('#ordersPane').classList.toggle('hidden',workspaceTab!=='orders');$$('[data-tab]').forEach(x=>x.classList.toggle('active',x.dataset.tab===workspaceTab))});$('#addProduct')?.addEventListener('click',()=>productEditor());$('#editCustomerProfile')?.addEventListener('click',customerProfileModal);$('#editProfile')?.addEventListener('click',profileModal);$$('[data-edit-product]').forEach(b=>b.onclick=()=>productEditor(sellerProducts.find(p=>p.id===Number(b.dataset.editProduct))));$$('[data-delete-product]').forEach(b=>b.onclick=handle(async()=>{if(!confirm('¿Eliminar este producto?'))return;await del('/products/'+b.dataset.deleteProduct);await loadProducts();renderWorkspace()}));bindOrders();bindIdentity();attachPushPane();if(['seller','driver'].includes(me.role))pollOrderAlerts();}
 $$('[data-go]').forEach(b=>b.addEventListener('click',()=>go(b.dataset.go)));$$('[data-action="join"]').forEach(b=>b.onclick=join);$$('[data-role]').forEach(b=>b.onclick=()=>b.dataset.role==='customer'?go('explore'):authModal(b.dataset.role));$$('[data-category]').forEach(b=>b.onclick=()=>{filter=b.dataset.category;$$('[data-category]').forEach(x=>x.classList.toggle('selected',x===b));paintProducts()});$('#authBtn').onclick=handle(async()=>{if(!me){authModal();return}try{const reg=await navigator.serviceWorker?.getRegistration('/');const sub=await reg?.pushManager?.getSubscription();if(sub){await send('/push/unsubscribe',{endpoint:sub.endpoint});await sub.unsubscribe();}}catch(e){console.warn('No se pudo desactivar la suscripción al salir',e);}await send('/logout');me=null;cart=[];$('#workspace').classList.add('hidden');syncNav();toast('Sesión cerrada')});$('#modalBackdrop').onclick=close;$('#closeModal').onclick=close;window.addEventListener('keydown',e=>{if(e.key==='Escape')close()});$('#refreshProducts').onclick=handle(loadProducts);$('#refreshWorkspace').onclick=handle(refreshAccount);$('#homeLink').onclick=e=>{e.preventDefault();go('home')};
 // Recuperar la sesión al arrancar, sin depender del foco de la pestaña.
 async function refreshAccount(){
