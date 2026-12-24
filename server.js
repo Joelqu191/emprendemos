@@ -672,7 +672,8 @@ APP.get('/api/my-finances',auth,only('seller','driver'),active,(req,res)=>{
   COALESCE(SUM(amount_cents),0) AS total_cents,COUNT(*) AS movements
   FROM financial_ledger WHERE user_id=? AND entry_type IN ('seller_earning','driver_earning')`).get(req.user.id);
  const history=db.prepare(`SELECT l.order_id,l.entry_type,l.amount_cents,l.status,l.created_at,
-  i.cut_id,i.status AS payment_status,i.paid_at,i.proof_file IS NOT NULL AS has_proof,i.proof_name
+  i.id AS cut_item_id,i.cut_id,i.status AS payment_status,i.paid_at,
+  i.proof_file IS NOT NULL AS has_proof,i.proof_name
   FROM financial_ledger l LEFT JOIN financial_cut_items i ON i.ledger_id=l.id
   WHERE l.user_id=? ORDER BY l.id DESC LIMIT 50`).all(req.user.id);
  res.setHeader('Cache-Control','private, no-store');res.json({finance:rows,history,commission_cents:1500,commission_per_unit_cents:1500});
