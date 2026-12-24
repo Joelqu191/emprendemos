@@ -125,6 +125,40 @@ const price=(x)=>Number.isSafeInteger(x)&&x>0&&x<=10000000;
 const tokenHash=x=>crypto.createHash('sha256').update(x).digest('hex');
 const demo=()=>process.env.PAYMENTS_MODE!=='production';
 const settings=()=>({demo:demo(),sellerFee:process.env.SELLER_ACCESS_FEE_CENTS?Number(process.env.SELLER_ACCESS_FEE_CENTS):null,driverFee:process.env.DRIVER_ACCESS_FEE_CENTS?Number(process.env.DRIVER_ACCESS_FEE_CENTS):null,deliveryPay:process.env.DELIVERY_PAY_CENTS?Number(process.env.DELIVERY_PAY_CENTS):null});
+
+// Repara liquidaciones de entregas ya completadas cuando DELIVERY_PAY_CENTS
+// se configura después de la entrega. Idempotente: no duplica movimientos.
+{
+ const deliveryPay = settings().deliveryPay;
+ if (Number.isSafeInteger(deliveryPay) && deliveryPay >= 0) {
+  const repair = db.transaction(() => {
+   const old = db.prepare(`
+    SELECT s.order_id,s.driver_id
+    FROM settlements s
+    JOIN orders o ON o.id=s.order_id
+    WHERE o.status='delivered'
+      AND s.status='unconfigured'
+      AND s.amount_cents IS NULL
+      AND s.driver_id IS NOT NULL
+   `).all();
+   const updateSettlement = db.prepare(`
+    UPDATE settlements SET amount_cents=?,status='pending'
+    WHERE order_id=? AND driver_id=? AND status='unconfigured' AND amount_cents IS NULL
+   `);
+   const addLedger = db.prepare(`
+    INSERT OR IGNORE INTO financial_ledger
+      (order_id,user_id,entry_type,amount_cents,status,description)
+    VALUES(?,?,'driver_earning',?,'available','Pago de entrega configurado; reparación de liquidación')
+   `);
+   for (const row of old) {
+    const changed = updateSettlement.run(deliveryPay,row.order_id,row.driver_id);
+    if (changed.changes) addLedger.run(row.order_id,row.driver_id,deliveryPay);
+   }
+  });
+  repair();
+ }
+}
+
 const userView=u=>({id:u.id,name:u.name,email:u.email,role:u.role,access_status:u.access_status,business_name:u.business_name,business_address:u.business_address,phone:u.phone,home_address:u.role==='customer'?u.home_address:null,hours:u.hours,customer_code:u.role==='customer'?u.customer_code:null,verification:u.role==='driver'?verification(u.id):null,vehicle:u.role==='driver'?vehicle(u.id):null});
 function session(res,id){const t=crypto.randomBytes(32).toString('base64url');db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').run(tokenHash(t),id,Date.now()+30*86400000);res.cookie('emprendemos_session',t,{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',path:'/',maxAge:30*86400000});}
 function auth(req,res,next){const t=req.cookies.emprendemos_session;if(!t||typeof t!=='string')return fail(res,401,'Inicia sesión.');const u=db.prepare('SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token_hash=? AND s.expires_at>?').get(tokenHash(t),Date.now());if(!u)return fail(res,401,'Tu sesión terminó.');const now=Date.now();const hash=tokenHash(t);const row=db.prepare('SELECT expires_at FROM sessions WHERE token_hash=?').get(hash);if(row.expires_at-now<29*86400000){db.prepare('UPDATE sessions SET expires_at=? WHERE token_hash=?').run(now+30*86400000,hash);res.cookie('emprendemos_session',t,{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',path:'/',maxAge:30*86400000});}req.user=u;next();}
