@@ -117,12 +117,7 @@ if(!columns.some(c=>c.name==='customer_code'))db.exec('ALTER TABLE users ADD COL
 if(!columns.some(c=>c.name==='home_address'))db.exec('ALTER TABLE users ADD COLUMN home_address TEXT');
 const orderColumns=db.pragma('table_info(orders)'); if(!orderColumns.some(c=>c.name==='whatsapp_phone'))db.exec("ALTER TABLE orders ADD COLUMN whatsapp_phone TEXT NOT NULL DEFAULT ''");
 for(const [name,type] of [['delivery_details',"TEXT NOT NULL DEFAULT ''"],['delivery_reference',"TEXT NOT NULL DEFAULT ''"],['contact_phone',"TEXT NOT NULL DEFAULT ''"]])if(!orderColumns.some(c=>c.name===name))db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${type}`);
-const APP=express();
-// Railway termina TLS y reenvía la IP original mediante X-Forwarded-For.
-// Confiamos únicamente en el proxy inmediato para que express-rate-limit
-// pueda identificar correctamente la IP sin confiar en toda la cadena.
-APP.set('trust proxy',1);
-APP.disable('x-powered-by'); APP.use(helmet({contentSecurityPolicy:{directives:{defaultSrc:["'self'"],scriptSrc:["'self'"],styleSrc:["'self'"],imgSrc:["'self'",'https:','data:'],connectSrc:["'self'"]}}})); APP.use(express.json({limit:'50kb'})); APP.use(cookieParser()); APP.use(express.static(path.join(ROOT,'public')));
+const APP=express(); APP.disable('x-powered-by'); APP.use(helmet({contentSecurityPolicy:{directives:{defaultSrc:["'self'"],scriptSrc:["'self'"],styleSrc:["'self'"],imgSrc:["'self'",'https:','data:'],connectSrc:["'self'"]}}})); APP.use(express.json({limit:'50kb'})); APP.use(cookieParser()); APP.use(express.static(path.join(ROOT,'public')));
 APP.use('/product-images',express.static(UPLOADS,{index:false,fallthrough:false,immutable:true,maxAge:'30d',setHeaders(res){res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Security-Policy',"default-src 'none'; sandbox");}}));
 APP.use('/api',(req,res,next)=>{res.setHeader('Cache-Control','no-store');next();});
 APP.use('/api',rateLimit({windowMs:60_000,limit:200,standardHeaders:'draft-7',legacyHeaders:false}));
@@ -707,6 +702,23 @@ APP.get('/api/operator/overview',auth,only('operator'),(req,res)=>res.json({
    db.prepare('INSERT INTO seller_credential_events(seller_id,operator_id,email_changed,password_changed) VALUES(?,?,?,?)').run(target.id,req.user.id,Number(changed),Number(Boolean(password)));
   })();
   res.json({ok:true});
+ });
+ APP.post('/api/operator/account/:id/credentials',auth,only('operator'),authLimit,(req,res)=>{
+  const {email,password='',confirmation='',operator_password}=req.body||{};
+  if(typeof operator_password!=='string'||!bcrypt.compareSync(operator_password,req.user.password_hash))return fail(res,403,'Contraseña del administrador incorrecta.');
+  const em=normalize(email).toLowerCase();
+  if(em.length>160||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em))return fail(res,400,'Correo no válido.');
+  if(typeof password!=='string'||password!==confirmation||(password&&(password.length<10||Buffer.byteLength(password,'utf8')>72)))return fail(res,400,'La nueva contraseña debe coincidir y tener al menos 10 caracteres y máximo 72 bytes.');
+  const target=db.prepare("SELECT * FROM users WHERE id=? AND role IN ('seller','driver')").get(req.params.id);
+  if(!target)return fail(res,404,'Cuenta no encontrada.');
+  if(db.prepare('SELECT id FROM users WHERE email=? AND id<>?').get(em,target.id))return fail(res,409,'El correo ya está registrado.');
+  const changed=em!==target.email;
+  if(!changed&&!password)return fail(res,400,'No hay cambios para guardar.');
+  db.transaction(()=>{
+   db.prepare('UPDATE users SET email=?,password_hash=? WHERE id=?').run(em,password?bcrypt.hashSync(password,12):target.password_hash,target.id);
+   db.prepare('DELETE FROM sessions WHERE user_id=?').run(target.id);
+  })();
+  res.json({ok:true,email_changed:changed,password_changed:Boolean(password)});
  });
  APP.post('/api/operator/access/:id',auth,only('operator'),(req,res)=>{
   const status=req.body?.status,reason=short(req.body?.reason,500);
