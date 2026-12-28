@@ -414,9 +414,10 @@ async function renderWorkspace(){if(!me)return;$('#workspace').classList.remove(
   form.onsubmit=handle(async e=>{
    e.preventDefault();
    const values=formData(form);
-   await patch('/operator/driver/'+driver.id+'/profile',values);
+   const result=await patch('/operator/driver/'+driver.id+'/profile',values);
+   if(!result?.ok||!result?.driver||!result?.vehicle)throw new Error('El servidor no confirmó el guardado de todos los campos.');
    close();
-   toast('Datos del repartidor actualizados'+(values.password?' y contraseña cambiada':''));
+   toast('Todos los datos del repartidor quedaron guardados'+(result.password_changed?' y la contraseña fue actualizada':''));
    await renderWorkspace();
   });
  }));

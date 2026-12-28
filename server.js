@@ -445,14 +445,48 @@ APP.post('/api/orders/:id/identity-report',auth,only('customer'),(req,res)=>{
  notifyOperator('identity-report:'+o.id+':'+req.user.id,'Emprendemos · Reporte de identidad',notice(`Se recibió un reporte de identidad del pedido #${o.id}. Revísalo en el panel de operación.`));res.json({ok:true,note:'Reporte enviado a revisión humana.'});
 });
 APP.patch('/api/operator/driver/:id/profile',auth,only('operator'),(req,res)=>{
- const id=Number(req.params.id),driver=db.prepare("SELECT id FROM users WHERE id=? AND role='driver' AND deleted_at IS NULL").get(id);
+ const id=Number(req.params.id);
+ if(!Number.isSafeInteger(id)||id<1)return fail(res,400,'Identificador de repartidor no válido.');
+ const driver=db.prepare("SELECT id FROM users WHERE id=? AND role='driver' AND deleted_at IS NULL").get(id);
  if(!driver)return fail(res,404,'Repartidor no encontrado.');
- const name=short(req.body?.name,100),email=normalize(req.body?.email).toLowerCase(),phone=short(req.body?.phone,30);
+ const name=short(req.body?.name,100);
+ const email=normalize(req.body?.email).toLowerCase();
+ const phone=short(req.body?.phone,30);
+ const v=vehicleValues(req.body);
+ const password=typeof req.body?.password==='string'?req.body.password:'';
  if(name.length<2)return fail(res,400,'El nombre debe tener al menos 2 caracteres.');
  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>160)return fail(res,400,'Correo electrónico no válido.');
+ if(phone.length<8)return fail(res,400,'El teléfono debe tener al menos 8 caracteres.');
+ if(!v)return fail(res,400,'Completa marca, modelo, color y placa válida de la motocicleta.');
+ if(password&&(password.length<10||Buffer.byteLength(password,'utf8')>72))return fail(res,400,'La contraseña debe tener al menos 10 caracteres y máximo 72 bytes.');
  if(db.prepare('SELECT 1 FROM users WHERE email=? AND id<>? AND deleted_at IS NULL').get(email,id))return fail(res,409,'Ese correo ya está registrado en otra cuenta.');
- db.prepare('UPDATE users SET name=?,email=?,phone=? WHERE id=? AND role=?').run(name,email,phone,id,'driver');
- res.json({ok:true});
+ const oldVehicle=vehicle(id);
+ const vehicleChanged=!oldVehicle||['brand','model','color','plate'].some(k=>String(oldVehicle[k]||'')!==String(v[k]||''));
+ try{
+  const update=db.transaction(()=>{
+   const changed=db.prepare('UPDATE users SET name=?,email=?,phone=? WHERE id=? AND role=?').run(name,email,phone,id,'driver');
+   if(changed.changes!==1)throw new Error('USER_UPDATE_FAILED');
+   saveVehicle(id,v);
+   if(password){
+    const hashed=bcrypt.hashSync(password,12);
+    const pw=db.prepare('UPDATE users SET password_hash=? WHERE id=? AND role=?').run(hashed,id,'driver');
+    if(pw.changes!==1)throw new Error('PASSWORD_UPDATE_FAILED');
+   }
+   if(vehicleChanged&&oldVehicle){
+    db.prepare("UPDATE driver_verifications SET status='pending',note='Datos de motocicleta actualizados por administración; requiere nueva revisión.',reviewed_at=NULL,reviewed_by=NULL,updated_at=CURRENT_TIMESTAMP WHERE driver_id=?").run(id);
+   }
+  });
+  update();
+ }catch(err){
+  console.error('ADMIN_DRIVER_PROFILE_UPDATE_FAILED',err);
+  return fail(res,500,'No se pudieron guardar los cambios. Revisa los datos e inténtalo nuevamente.');
+ }
+ const saved=db.prepare('SELECT id,name,email,phone FROM users WHERE id=? AND role=?').get(id,'driver');
+ const savedVehicle=vehicle(id);
+ if(!saved||!savedVehicle||saved.name!==name||saved.email!==email||saved.phone!==phone||['brand','model','color','plate'].some(k=>savedVehicle[k]!==v[k])){
+  return fail(res,500,'El servidor no pudo verificar que todos los datos quedaran guardados.');
+ }
+ res.json({ok:true,driver:saved,vehicle:savedVehicle,vehicle_review_required:vehicleChanged&&!!oldVehicle,password_changed:!!password});
 });
 APP.post('/api/operator/driver-review/:id',auth,only('operator'),(req,res)=>{
  const status=req.body?.status,note=short(req.body?.note,300);
