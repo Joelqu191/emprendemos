@@ -288,6 +288,9 @@ async function renderWorkspace(){if(!me)return;$('#workspace').classList.remove(
    if(!confirm('¿Revocar esta autorización?'))return;
    await send('/operator/registration-authorizations/'+b.dataset.revokeAuth+'/revoke');toast('Autorización revocada');await renderWorkspace();
   }));
+  return}
+ if(me.role==='seller')sellerProducts=(await api('/my-products')).products;
+ if(me.role==='operator'){const [d,finance,auths,orderData]=await Promise.all([api('/operator/overview'),api('/operator/finance'),api('/operator/registration-authorizations'),api('/orders')]);d.orders=orderData.orders||[];area.innerHTML=pushPane()+registrationAuthorizationPanel(auths.authorizations||[])+operatorPanel(d,finance);attachPushPane();
   $$('[data-admin-paid]').forEach(b=>b.onclick=handle(async()=>{
    if(!confirm(`¿Confirmas que el pedido #${b.dataset.adminPaid} fue pagado? Usa esta opción solo después de verificar el cobro.`))return;
    await patch('/operator/orders/'+b.dataset.adminPaid+'/status',{status:'paid'});toast('Pago confirmado manualmente');await renderWorkspace();
@@ -306,9 +309,7 @@ async function renderWorkspace(){if(!me)return;$('#workspace').classList.remove(
    if(!confirm(`¿Eliminar definitivamente el pedido pendiente #${b.dataset.adminDeleteOrder}? Esta acción no se puede deshacer.`))return;
    await del('/operator/orders/'+b.dataset.adminDeleteOrder);toast('Pedido eliminado');await renderWorkspace();
   }));
-  return}
- if(me.role==='seller')sellerProducts=(await api('/my-products')).products;
- if(me.role==='operator'){const [d,finance,auths,orderData]=await Promise.all([api('/operator/overview'),api('/operator/finance'),api('/operator/registration-authorizations'),api('/orders')]);d.orders=orderData.orders||[];area.innerHTML=pushPane()+registrationAuthorizationPanel(auths.authorizations||[])+operatorPanel(d,finance);attachPushPane();
+
  $$('[data-edit-seller]').forEach(b=>b.onclick=()=>{
  const a=d.accounts.find(x=>String(x.id)===b.dataset.editSeller&&x.role==='seller');if(!a)return;
  modal(`<h2>Editar cuenta del vendedor</h2><p>${esc(a.name)}</p><form id="editSellerForm"><label class="field"><span>Correo electrónico</span><input name="email" type="email" maxlength="160" value="${esc(a.email)}" required></label><label class="field"><span>Nueva contraseña (opcional)</span><input name="password" type="password" minlength="10" maxlength="72" autocomplete="new-password"></label><label class="field"><span>Confirmar nueva contraseña</span><input name="confirmation" type="password" autocomplete="new-password"></label><label class="field"><span>Contraseña del administrador</span><input name="operator_password" type="password" autocomplete="current-password" required></label><p class="muted">Se cerrarán las sesiones del vendedor. Sus pedidos y productos se conservan.</p><button class="pill primary" type="submit">Guardar cambios</button></form>`);
