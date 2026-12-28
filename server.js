@@ -39,6 +39,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS registration_authorizations (
 db.exec(`CREATE TABLE IF NOT EXISTS app_migrations(key TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);`);
 // Campos de preparación: se guardan también como fotografía histórica en cada línea del pedido.
 const userCols=db.prepare("PRAGMA table_info(users)").all().map(c=>c.name);
+if(!userCols.includes('business_lat'))db.exec("ALTER TABLE users ADD COLUMN business_lat REAL");
+if(!userCols.includes('business_lng'))db.exec("ALTER TABLE users ADD COLUMN business_lng REAL");
+
 if(!userCols.includes('deleted_at'))db.exec("ALTER TABLE users ADD COLUMN deleted_at TEXT");
 const productCols=db.prepare("PRAGMA table_info(products)").all().map(c=>c.name);
 if(!productCols.includes('preparation_minutes'))db.exec("ALTER TABLE products ADD COLUMN preparation_minutes INTEGER NOT NULL DEFAULT 20 CHECK(preparation_minutes BETWEEN 1 AND 240)");
@@ -120,6 +123,11 @@ function vehicleValues(x){
  if(brand.length<2||model.length<1||color.length<2||!(/^[A-Z0-9-]{4,16}$/.test(plate)))return null;
  return {brand,model,color,plate};
 }
+function businessCoordinates(body){
+ const lat=Number(body?.business_lat),lng=Number(body?.business_lng);
+ if(!Number.isFinite(lat)||!Number.isFinite(lng)||lat<23.15||lat>24.15||lng< -100.85||lng> -99.55)return null;
+ return {lat,lng};
+}
 function saveVehicle(id,v){db.prepare(`INSERT INTO driver_vehicles(driver_id,brand,model,color,plate) VALUES(?,?,?,?,?)
  ON CONFLICT(driver_id) DO UPDATE SET brand=excluded.brand,model=excluded.model,color=excluded.color,plate=excluded.plate,updated_at=CURRENT_TIMESTAMP`).run(id,v.brand,v.model,v.color,v.plate);}
 function verification(id){return db.prepare('SELECT driver_id,status,note,updated_at,photo_file IS NOT NULL AS has_photo,document_file IS NOT NULL AS has_document FROM driver_verifications WHERE driver_id=?').get(id)||null;}
@@ -133,7 +141,7 @@ if(!columns.some(c=>c.name==='home_address'))db.exec('ALTER TABLE users ADD COLU
 const orderColumns=db.pragma('table_info(orders)'); if(!orderColumns.some(c=>c.name==='whatsapp_phone'))db.exec("ALTER TABLE orders ADD COLUMN whatsapp_phone TEXT NOT NULL DEFAULT ''");
 for(const [name,type] of [['delivery_details',"TEXT NOT NULL DEFAULT ''"],['delivery_reference',"TEXT NOT NULL DEFAULT ''"],['contact_phone',"TEXT NOT NULL DEFAULT ''"]])if(!orderColumns.some(c=>c.name===name))db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${type}`);
 if(!orderColumns.some(c=>c.name==='delivery_colony'))db.exec("ALTER TABLE orders ADD COLUMN delivery_colony TEXT NOT NULL DEFAULT ''");
-const APP=express(); APP.disable('x-powered-by'); APP.use(helmet({contentSecurityPolicy:{directives:{defaultSrc:["'self'"],scriptSrc:["'self'"],styleSrc:["'self'"],imgSrc:["'self'",'https:','data:'],connectSrc:["'self'"]}}})); APP.use(express.json({limit:'50kb'})); APP.use(cookieParser()); APP.use(express.static(path.join(ROOT,'public')));
+const APP=express(); APP.disable('x-powered-by'); APP.use(helmet({contentSecurityPolicy:{directives:{defaultSrc:["'self'"],scriptSrc:["'self'",'https://unpkg.com'],styleSrc:["'self'",'https://unpkg.com','unsafe-inline'],imgSrc:["'self'",'https:','data:'],connectSrc:["'self'",'https://*.tile.openstreetmap.org']}}})); APP.use(express.json({limit:'50kb'})); APP.use(cookieParser()); APP.use(express.static(path.join(ROOT,'public')));
 APP.use('/product-images',express.static(UPLOADS,{index:false,fallthrough:false,immutable:true,maxAge:'30d',setHeaders(res){res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Security-Policy',"default-src 'none'; sandbox");}}));
 APP.use('/api',(req,res,next)=>{res.setHeader('Cache-Control','no-store');next();});
 APP.use('/api',rateLimit({windowMs:60_000,limit:200,standardHeaders:'draft-7',legacyHeaders:false}));
@@ -381,7 +389,7 @@ async function deliverPendingEmail(){
 }
 const mailWorker=setInterval(()=>{deliverPendingEmail().catch(e=>console.error('Error del trabajador de correos',e.message));},15000);
 mailWorker.unref();
-const orderFull=id=>{const o=db.prepare(`SELECT o.*,s.business_name AS seller_name,s.business_address AS seller_address,c.name AS customer_name,d.name AS driver_name FROM orders o JOIN users s ON o.seller_id=s.id JOIN users c ON o.customer_id=c.id LEFT JOIN users d ON o.driver_id=d.id WHERE o.id=?`).get(id);if(!o)return null;return {...o,driver_verified:o.driver_id?isVerified(o.driver_id):false,driver_vehicle:o.driver_id?vehicle(o.driver_id):null,items:db.prepare('SELECT name,qty,unit_price_cents FROM order_items WHERE order_id=?').all(id),rated:!!db.prepare('SELECT id FROM ratings WHERE order_id=?').get(id)};};
+const orderFull=id=>{const o=db.prepare(`SELECT o.*,s.business_name AS seller_name,s.business_address AS seller_address,s.business_lat AS seller_lat,s.business_lng AS seller_lng,c.name AS customer_name,d.name AS driver_name FROM orders o JOIN users s ON o.seller_id=s.id JOIN users c ON o.customer_id=c.id LEFT JOIN users d ON o.driver_id=d.id WHERE o.id=?`).get(id);if(!o)return null;return {...o,driver_verified:o.driver_id?isVerified(o.driver_id):false,driver_vehicle:o.driver_id?vehicle(o.driver_id):null,items:db.prepare('SELECT name,qty,unit_price_cents FROM order_items WHERE order_id=?').all(id),rated:!!db.prepare('SELECT id FROM ratings WHERE order_id=?').get(id)};};
 
 
 APP.post('/api/driver/vehicle',auth,only('driver'),(req,res)=>{
@@ -632,6 +640,8 @@ APP.post('/api/register',authLimit,(req,res)=>{
  const nm=short(name,70), em=short(email,160).toLowerCase(),pw=typeof password==='string'?password:'';
  if(nm.length<2||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)||pw.length<10||pw.length>128||!roles.includes(role))return fail(res,400,'Revisa nombre, correo, contraseña (mínimo 10 caracteres) y tipo de cuenta.');
  if(role==='seller'&&(short(business_name,100).length<2||short(business_address,250).length<6))return fail(res,400,'Agrega nombre y dirección del negocio.');
+ const businessCoords=role==='seller'?businessCoordinates(req.body):null;
+ if(role==='seller'&&!businessCoords)return fail(res,400,'Selecciona la ubicación aproximada del negocio en el mapa de Doctor Arroyo.');
  if(typeof phone!=='string'||phone.trim().length>30||!/^[+\d\s().-]+$/.test(phone.trim())||phone.replace(/\D/g,'').length<8||phone.replace(/\D/g,'').length>15)return fail(res,400,'Agrega un teléfono de contacto válido (8 a 15 dígitos).');
  if(role==='customer'&&(short(home_address,250).length<8||typeof home_address!=='string'||home_address.trim().length>250))return fail(res,400,'Agrega tu domicilio completo.');
  const moto=role==='driver'?vehicleValues(req.body):null;
@@ -647,7 +657,7 @@ APP.post('/api/register',authLimit,(req,res)=>{
    const valid=db.prepare("SELECT id FROM registration_authorizations WHERE id=? AND email=? AND role=? AND consumed_at IS NULL AND revoked_at IS NULL").get(registrationAuthorization.id,em,role);
    if(!valid)throw new Error('AUTHORIZATION_USED');
   }
-  const r=db.prepare(`INSERT INTO users(name,email,password_hash,role,access_status,business_name,business_address,phone,hours) VALUES(?,?,?,?,?,?,?,?,?)`).run(nm,em,bcrypt.hashSync(pw,12),role,access,role==='seller'?short(business_name,100):null,role==='seller'?short(business_address,250):null,short(phone,30)||null,role==='seller'?short(hours,300)||'Horario por confirmar':null);
+  const r=db.prepare(`INSERT INTO users(name,email,password_hash,role,access_status,business_name,business_address,phone,hours,business_lat,business_lng) VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(nm,em,bcrypt.hashSync(pw,12),role,access,role==='seller'?short(business_name,100):null,role==='seller'?short(business_address,250):null,short(phone,30)||null,role==='seller'?short(hours,300)||'Horario por confirmar':null,role==='seller'?businessCoords.lat:null,role==='seller'?businessCoords.lng:null);
   if(role==='seller'||role==='driver'){
    const consumed=db.prepare("UPDATE registration_authorizations SET consumed_at=CURRENT_TIMESTAMP,consumed_user_id=? WHERE id=? AND consumed_at IS NULL AND revoked_at IS NULL").run(r.lastInsertRowid,registrationAuthorization.id);
    if(!consumed.changes)throw new Error('AUTHORIZATION_USED');
@@ -661,7 +671,7 @@ APP.post('/api/login',authLimit,(req,res)=>{const em=short(req.body?.email,160).
 APP.post('/api/logout',auth,(req,res)=>{db.prepare('DELETE FROM sessions WHERE token_hash=?').run(tokenHash(req.cookies.emprendemos_session));res.clearCookie('emprendemos_session',{path:'/'});res.json({ok:true});});
 APP.get('/api/me',auth,(req,res)=>res.json({user:userView(req.user)}));
 APP.patch('/api/customer-profile',auth,only('customer'),(req,res)=>{const {phone,home_address}=req.body||{};if(typeof phone!=='string'||phone.trim().length>30||!/^[+\d\s().-]+$/.test(phone.trim())||phone.replace(/\D/g,'').length<8||phone.replace(/\D/g,'').length>15)return fail(res,400,'Agrega un teléfono válido.');if(typeof home_address!=='string'||home_address.trim().length>250||short(home_address,250).length<8)return fail(res,400,'Agrega tu domicilio completo.');db.prepare('UPDATE users SET phone=?,home_address=? WHERE id=?').run(short(phone,30),short(home_address,250),req.user.id);res.json({user:userView(db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id))});});
-APP.patch('/api/profile',auth,(req,res)=>{if(req.user.role!=='seller')return fail(res,403,'Solo vendedores.');const {business_name,business_address,phone,hours}=req.body||{};if(short(business_name,100).length<2||short(business_address,250).length<6)return fail(res,400,'Nombre y dirección obligatorios.');db.prepare('UPDATE users SET business_name=?,business_address=?,phone=?,hours=? WHERE id=?').run(short(business_name,100),short(business_address,250),short(phone,30),short(hours,300),req.user.id);res.json({ok:true});});
+APP.patch('/api/profile',auth,(req,res)=>{if(req.user.role!=='seller')return fail(res,403,'Solo vendedores.');const {business_name,business_address,phone,hours}=req.body||{};const coords=businessCoordinates(req.body);if(short(business_name,100).length<2||short(business_address,250).length<6)return fail(res,400,'Nombre y dirección obligatorios.');if(!coords)return fail(res,400,'Selecciona la ubicación aproximada del negocio en el mapa.');db.prepare('UPDATE users SET business_name=?,business_address=?,phone=?,hours=?,business_lat=?,business_lng=? WHERE id=?').run(short(business_name,100),short(business_address,250),short(phone,30),short(hours,300),coords.lat,coords.lng,req.user.id);res.json({ok:true});});
 // Solo para pruebas: NO procesa dinero ni confirma transacciones reales.
 APP.post('/api/demo-access',auth,only('seller','driver'),(req,res)=>{if(!demo())return fail(res,403,'La pasarela de pago todavía no está configurada.');if(req.user.access_status!=='pending_payment')return fail(res,409,'El acceso ya fue procesado.');db.prepare("UPDATE users SET access_status='active' WHERE id=?").run(req.user.id);queueEmail(req.user.id,'demo-access:'+req.user.id,'Emprendemos · Acceso activado',notice('Tu acceso de demostración fue activado. No se realizó ningún cobro real.'));res.json({ok:true,note:'Acceso de demostración; no se cobró dinero.'});});
 // Fotos del vendedor: hasta 5 MB, JPG/PNG/WEBP/GIF, nombres aleatorios y persistencia en DATA_DIR.

@@ -140,3 +140,7 @@ body{padding-top:0 !important}
 .admin-section-dropdown>summary:after{content:'＋';font-weight:700;color:var(--muted,#64748b)}
 .admin-section-dropdown[open]>summary:after{content:'−'}
 .admin-section-dropdown .admin-order-expanded{padding:6px 4px 12px}
+
+.business-map{width:100%;height:300px;min-height:260px;border:1px solid var(--line,#d8ded8);border-radius:14px;overflow:hidden;z-index:1}
+.business-map .leaflet-container{font:inherit}
+@media(max-width:600px){.business-map{height:260px}}
