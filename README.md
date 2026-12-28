@@ -1,6 +1,6 @@
 # Emprendemos 🌮
 
-Prototipo funcional de mercado local de comida, para probar en teléfono o computadora. Clientes, vendedores, repartidores y operación. **NO procesa pagos reales ni envía transferencias.** El acceso y el pago de los pedidos son *simulaciones* claramente etiquetadas.
+Prototipo funcional de mercado local de comida para teléfono o computadora. Incluye cuentas de clientes, vendedores, repartidores y operación; catálogo, pedidos, seguimiento, verificación de repartidores y un módulo financiero inicial.
 
 ## Iniciar
 
@@ -9,23 +9,58 @@ Prototipo funcional de mercado local de comida, para probar en teléfono o compu
 3. Ejecutar: `npm start`
 4. Abrir `http://localhost:3000`.
 
-Para Railway, subir **todos** los archivos a un repositorio GitHub (la carpeta `public` debe permanecer como carpeta), conectar el repositorio en Railway y montar un Volume en `/data`. En el servicio configurar `DATA_DIR=/data` y `NODE_ENV=production`. En el prototipo, `PAYMENTS_MODE=demo` (también es el valor implícito) activa los botones de simulación.
+Para Railway, subir todos los archivos a un repositorio GitHub (la carpeta `public` debe permanecer como carpeta), conectar el repositorio y montar un Volume en `/data`. Configurar `DATA_DIR=/data` y `NODE_ENV=production`.
 
-### Cuentas
-- **Cliente:** se registra con correo, contraseña y código personal generado automáticamente, explora productos, crea pedido, simula pago, confirma entrega y califica.
-- **Vendedor:** se registra con datos de local y horarios, activa acceso de demostración y administra productos, disponibilidad y pedidos.
-- **Repartidor:** se registra, activa acceso de demostración, acepta pedidos en preparación, marca su llegada y consulta estadísticas.
-- **Operación:** para revisión humana de reportes y suspensión/reactivación. Se crea una cuenta de operación al primer arranque con `OPERATOR_EMAIL` y `OPERATOR_PASSWORD` (mínimo 12 caracteres), configuradas en variables privadas de Railway. **No revelar credenciales.**
+## Base de datos
 
-### Estados de pedido
-`Pendiente de pago (solo para demo) → Pedido pagado → Pedido en proceso → Pedido en envío → Pedido en tu puerta → Entregado`.
+SQLite mediante `better-sqlite3`. La base de datos se crea automáticamente en `${DATA_DIR}/emprendemos.sqlite`. Las nuevas tablas financieras se crean de forma aditiva al iniciar; no se eliminan las tablas existentes.
 
-### Límites y pendientes obligatorios antes de operar con dinero real
-- Contratar e integrar proveedor de pagos que confirme cargos por **webhook firmado**, implemente reembolsos y maneje pagos a vendedores y repartidores. Nunca cambiar un pedido a "pagado" porque lo diga un navegador.
-- Definir cuotas de acceso, tarifas de entrega y liquidación del repartidor, facturación/impuestos, comisiones y política de reembolsos. Las variables `SELLER_ACCESS_FEE_CENTS`, `DRIVER_ACCESS_FEE_CENTS`, `DELIVERY_PAY_CENTS` son solo parámetros informativos, **no ejecutan cobros ni transferencias**.
-- Definir zona de cobertura, cálculo de distancia, tarifa de envío, asignación justa de repartidores, horarios estructurados, inventario, cancelaciones, resolución de disputas, privacidad y protección de datos de domicilios, política de retención de información y validación de vendedores/repartidores.
-- No imponer suspensiones automáticas por una sola calificación. El demo marca como *revisión recomendada* cuando existen al menos 5 evaluaciones y promedio menor a 3, o al menos 2 incidentes confirmados por operación. Suspender requiere revisión humana. Debe existir apelación y criterios claros.
-- El campo de foto usa enlaces HTTPS externos; aún **no** hay carga de archivos al servidor, ni geolocalización, seguimiento GPS, ni mensajes push. Estas funciones requieren configuración adicional.
-- Antes de uso público: agregar verificación de correo, protección CSRF acorde a despliegue, validaciones y controles anti-fraude más completos, copias de seguridad y pruebas de carga. `PAYMENTS_MODE=production` **deshabilita la simulación**, pero no habilita cobros reales.
+## Cuentas y operación
 
-El proyecto puede alojarse en el mismo Railway **pero como un proyecto independiente de Mi Salón**, con su propia base de datos y volumen.
+- **Cliente:** se registra con nombre, correo y contraseña; explora productos, crea pedidos, consulta sus pedidos y confirma la recepción.
+- **Vendedor:** administra productos y pedidos de su negocio.
+- **Repartidor:** registra motocicleta y documentos, requiere aprobación humana para aceptar entregas.
+- **Operación:** se crea una cuenta si `OPERATOR_EMAIL` y `OPERATOR_PASSWORD` (mínimo 12 caracteres) están configurados en variables privadas. No publicar ni compartir estas credenciales.
+
+## Pagos: estado real de esta versión
+
+- Se conserva el flujo de órdenes de Mercado Pago existente en **modo de prueba**. El código requiere `MERCADOPAGO_ACCESS_TOKEN`, `MERCADOPAGO_TEST_MODE=true`, `MERCADOPAGO_WEBHOOK_SECRET` y `PAYMENTS_MODE` distinto de `production`.
+- El webhook verifica firma y el servidor consulta la orden a Mercado Pago antes de marcarla pagada.
+- Esta versión **no está habilitada para cobrar dinero real**. La integración de Mercado Pago encontrada en el repositorio está restringida a pruebas. `PAYMENTS_MODE=production` deshabilita ese flujo; no convierte la integración a producción.
+- No se maneja efectivo. El checkout existente se conserva en modo de prueba. Este paquete no garantiza todavía que Mercado Pago limite el checkout exclusivamente a transferencia bancaria; esa restricción debe configurarse y validarse con la cuenta y los medios de pago habilitados por el titular antes de publicar.
+- Antes de operar con dinero real se requiere completar la integración de producción, reembolsos, conciliación, políticas de disputa y pruebas con las credenciales de producción del titular.
+
+## Módulo financiero añadido
+
+- Comisión de plataforma fija: **$15.00 MXN por pedido entregado**.
+- Se registra la ganancia neta del vendedor como subtotal de productos menos $15.00.
+- El sistema exige un subtotal mayor a $15.00 para evitar un saldo negativo del vendedor.
+- Los ingresos y pagos se registran en `financial_ledger`.
+- El administrador puede generar un corte cuando lo considere conveniente.
+- Los cortes incluyen ganancias disponibles de vendedores y repartidores que tengan tarifa de entrega configurada.
+- El administrador registra cada transferencia de liquidación con su referencia. El registro no envía la transferencia al banco.
+- Los paneles de vendedor y repartidor muestran importes disponibles, en corte y liquidados.
+- La tarifa del repartidor sigue dependiendo de `DELIVERY_PAY_CENTS` (centavos MXN). Si no está configurada, la entrega queda marcada como pendiente de configuración y no se crea una ganancia liquidable para el repartidor.
+- El libro de movimientos y los cortes se crean de forma aditiva; un movimiento incluido en un corte no puede volver a incluirse en otro.
+
+## Administración de clientes
+
+El panel de operación ahora lista también clientes. El administrador puede suspender o reactivar una cuenta. Para suspender se requiere un motivo de al menos 10 caracteres. Las acciones quedan registradas en `customer_account_events`; la suspensión bloquea la creación de pedidos y las acciones de pago/entrega, sin borrar el historial.
+
+## Variables de entorno relevantes
+
+- `DATA_DIR=/data`
+- `NODE_ENV=production`
+- `OPERATOR_EMAIL`
+- `OPERATOR_PASSWORD`
+- `DELIVERY_PAY_CENTS` (pago por entrega, en centavos)
+- `MERCADOPAGO_ACCESS_TOKEN` (solo credenciales de prueba en esta versión)
+- `MERCADOPAGO_TEST_MODE=true`
+- `MERCADOPAGO_WEBHOOK_SECRET`
+- `PAYMENTS_MODE=demo` para el entorno de demostración
+
+## Pendientes antes de operar con dinero real
+
+Completar y auditar: pagos reales de producción con Mercado Pago, reembolsos y contracargos, liquidación bancaria automatizada o conciliación de transferencias, facturación e impuestos, políticas de cancelación y apelación, protección CSRF, verificación de correo, controles antifraude, copias de seguridad y pruebas de carga. Los importes de ganancias son registros internos; **el administrador debe realizar la transferencia bancaria fuera de la aplicación y registrar su referencia**.
+
+El proyecto debe desplegarse como un servicio independiente, con su propio volumen y base de datos.
