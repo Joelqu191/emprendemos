@@ -114,3 +114,11 @@ body{padding-top:0 !important}
  .top .nav-btn{font-size:11px;padding:6px 8px}
  .top-actions .pill{padding:8px 11px;font-size:11px}
 }
+
+
+/* El encabezado debe desplazarse con la página y desaparecer al bajar */
+.top{
+ position:static !important;
+ top:auto !important;
+ z-index:auto !important;
+}
