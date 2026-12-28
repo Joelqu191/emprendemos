@@ -303,7 +303,7 @@ function notifyOperator(eventKey,subject,body){
  const u=db.prepare("SELECT id FROM users WHERE role='operator'").all();
  for(const x of u)queueEmail(x.id,eventKey+':'+x.id,subject,body);
 }
-const siteUrl='https://emprendemosapp.com';
+const siteUrl=(process.env.APP_BASE_URL||'https://emprendemosapp.com').replace(/\/+$/,'');
 const notice=(text)=>text+'\n\nConsulta los detalles iniciando sesión en Emprendemos: '+siteUrl+'\nSi no reconoces esta actividad, contacta al equipo de Emprendemos.';
 function orderNotice(id,status){
  const o=db.prepare('SELECT customer_id,seller_id,driver_id FROM orders WHERE id=?').get(id);
@@ -438,14 +438,23 @@ APP.post('/api/operator/driver-review/:id',auth,only('operator'),(req,res)=>{
  db.prepare('UPDATE driver_verifications SET status=?,note=?,reviewed_at=CURRENT_TIMESTAMP,reviewed_by=?,updated_at=CURRENT_TIMESTAMP WHERE driver_id=?').run(status,note,req.user.id,req.params.id);
  queueEmail(Number(req.params.id),'driver-review:'+req.params.id+':'+status+':'+Date.now(),'Emprendemos · Estado de verificación',notice(`Tu solicitud de identidad cambió a: ${status}. Revisa tu cuenta para más detalles.`));res.json({ok:true});
 });
-// MERCADO PAGO: Checkout Pro + Orders API, SOLO PRUEBAS.
-// Bloqueo intencional de cobros reales: no se activa hasta integrar vendedores (OAuth),
-// comisiones, reembolsos y reparto. Las credenciales se guardan SOLO en Railway.
-const mpEnabled=()=>Boolean(process.env.MERCADOPAGO_ACCESS_TOKEN) && process.env.MERCADOPAGO_TEST_MODE==='true' && process.env.PAYMENTS_MODE!=='production';
+// MERCADO PAGO: Checkout Pro + Orders API.
+// Cada servicio Railway usa sus propias variables y su propia base/volumen.
+// Staging: PAYMENTS_MODE=test + MERCADOPAGO_TEST_MODE=true.
+// Producción: PAYMENTS_MODE=production + MERCADOPAGO_TEST_MODE=false.
+const mpMode=()=>{
+ const mode=String(process.env.PAYMENTS_MODE||'test').toLowerCase();
+ if(mode==='production' && process.env.MERCADOPAGO_TEST_MODE==='false') return 'production';
+ if(mode==='test' && process.env.MERCADOPAGO_TEST_MODE==='true') return 'test';
+ return 'disabled';
+};
+const mpEnabled=()=>mpMode()!=='disabled'&&Boolean(process.env.MERCADOPAGO_ACCESS_TOKEN)&&Boolean(process.env.MERCADOPAGO_WEBHOOK_SECRET);
+const mpIsTest=()=>mpMode()==='test';
+const mpTable=()=>mpIsTest()?'mp_test_orders':'mp_live_orders';
 const mpMoney=c=>(c/100).toFixed(2);
-const mpReference=id=>`emprendemos-test-${id}`;
-// Tabla aditiva: nunca modifica pedidos existentes.
-db.exec(`CREATE TABLE IF NOT EXISTS mp_test_orders (
+const mpReference=id=>`emprendemos-${mpIsTest()?'test':'live'}-${id}`;
+// Tablas aditivas: el historial de pruebas y el de producción nunca se mezclan.
+const mpTableSql=table=>`CREATE TABLE IF NOT EXISTS ${table} (
  order_id INTEGER PRIMARY KEY REFERENCES orders(id),
  idempotency_key TEXT NOT NULL UNIQUE,
  mp_order_id TEXT UNIQUE,
@@ -454,8 +463,10 @@ db.exec(`CREATE TABLE IF NOT EXISTS mp_test_orders (
  last_error TEXT,
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);`);
-function mpRecord(orderId){return db.prepare('SELECT * FROM mp_test_orders WHERE order_id=?').get(orderId);}
+);`;
+db.exec(mpTableSql('mp_test_orders'));
+db.exec(mpTableSql('mp_live_orders'));
+function mpRecord(orderId){return db.prepare(`SELECT * FROM ${mpTable()} WHERE order_id=?`).get(orderId);}
 async function mpRequest(resource,options={}){
  const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),12000);
  try{
@@ -464,25 +475,25 @@ async function mpRequest(resource,options={}){
    headers:{'Authorization':`Bearer ${process.env.MERCADOPAGO_ACCESS_TOKEN}`,'Content-Type':'application/json','Accept':'application/json',...(options.headers||{})}
   });
   const raw=await resp.text();let data;try{data=JSON.parse(raw);}catch{data={};}
-  if(!resp.ok){console.error('Mercado Pago respondió HTTP',resp.status,String(data?.message||data?.error||'').slice(0,150));throw new Error('Mercado Pago no pudo completar la solicitud. Revisa credenciales de prueba y Logs.');}
+  if(!resp.ok){console.error('Mercado Pago respondió HTTP',resp.status,String(data?.message||data?.error||'').slice(0,150));throw new Error('Mercado Pago no pudo completar la solicitud. Revisa credenciales y Logs.');}
   return data;
  }finally{clearTimeout(timeout);}
 }
-// Solo el servidor consulta a Mercado Pago; jamás confiamos en parámetros de retorno.
 async function mpReconcile(localOrderId,remoteId){
- if(!mpEnabled())throw new Error('Mercado Pago no está configurado en pruebas.');
+ if(!mpEnabled())throw new Error('Mercado Pago no está configurado correctamente.');
  if(!/^ORD[A-Z0-9]{12,75}$/i.test(remoteId||''))throw new Error('ID remoto inválido.');
- const local=db.prepare('SELECT o.*,m.mp_order_id FROM orders o JOIN mp_test_orders m ON m.order_id=o.id WHERE o.id=?').get(localOrderId);
+ const table=mpTable();
+ const local=db.prepare(`SELECT o.*,m.mp_order_id FROM orders o JOIN ${table} m ON m.order_id=o.id WHERE o.id=?`).get(localOrderId);
  if(!local||local.mp_order_id!==remoteId)throw new Error('La orden no corresponde al pedido.');
  const remote=await mpRequest('/'+encodeURIComponent(remoteId));
  const expected=mpReference(localOrderId);
  const expectedAmount=mpMoney(local.subtotal_cents+local.delivery_fee_cents);
  if(String(remote.id)!==remoteId||remote.external_reference!==expected||String(remote.total_amount)!==expectedAmount||
      (remote.currency&&remote.currency!=='MXN')||remote.type!=='online'){
-   console.error('Discrepancia de orden Mercado Pago',localOrderId);throw new Error('No coinciden los datos de la orden. Requiere revisión.');
+  console.error('Discrepancia de orden Mercado Pago',localOrderId);throw new Error('No coinciden los datos de la orden. Requiere revisión.');
  }
  const accredited=remote.status==='processed'&&remote.status_detail==='accredited'&&String(remote.total_paid_amount)===expectedAmount;
- db.prepare('UPDATE mp_test_orders SET last_status=?,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE order_id=?').run(String(remote.status||'unknown').slice(0,60),localOrderId);
+ db.prepare(`UPDATE ${table} SET last_status=?,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE order_id=?`).run(String(remote.status||'unknown').slice(0,60),localOrderId);
  if(accredited){
   const updated=db.prepare("UPDATE orders SET status='paid',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending_payment'").run(localOrderId);
   db.prepare(`INSERT INTO payment_records(order_id,provider,method,status,amount_cents,provider_reference,updated_at)
@@ -493,10 +504,9 @@ async function mpReconcile(localOrderId,remoteId){
  }
  return {paid:accredited,orderStatus:db.prepare('SELECT status FROM orders WHERE id=?').get(localOrderId)?.status,mpStatus:remote.status};
 }
-// Protección adicional ante toques repetidos: cada pedido usa una idempotency key fija.
 const mpCreating=new Set();
 APP.post('/api/orders/:id/mercadopago',auth,only('customer'),active,async(req,res)=>{
- if(!mpEnabled())return fail(res,503,'Activa las credenciales de Mercado Pago de prueba en Railway.');
+ if(!mpEnabled())return fail(res,503,'Mercado Pago no está configurado para este entorno.');
  const id=Number(req.params.id);
  if(!Number.isSafeInteger(id)||id<1)return fail(res,400,'Pedido inválido.');
  const o=db.prepare("SELECT o.*,u.email FROM orders o JOIN users u ON u.id=o.customer_id WHERE o.id=? AND o.customer_id=?").get(id,req.user.id);
@@ -504,13 +514,13 @@ APP.post('/api/orders/:id/mercadopago',auth,only('customer'),active,async(req,re
  if(mpCreating.has(id))return fail(res,409,'Ya estamos preparando el enlace. Reintenta en unos segundos.');
  mpCreating.add(id);
  try{
-  db.prepare('INSERT OR IGNORE INTO mp_test_orders(order_id,idempotency_key) VALUES(?,?)').run(id,crypto.randomUUID());
+  const table=mpTable();
+  db.prepare(`INSERT OR IGNORE INTO ${table}(order_id,idempotency_key) VALUES(?,?)`).run(id,crypto.randomUUID());
   let record=mpRecord(id);
   if(record.checkout_url&&record.mp_order_id){
-   // Reconciliamos antes de ofrecer un enlace anterior.
    const result=await mpReconcile(id,record.mp_order_id);
    if(result.paid)return res.json({paid:true});
-   return res.json({checkout_url:record.checkout_url,test:true});
+   return res.json({checkout_url:record.checkout_url,test:mpIsTest(),mode:mpMode()});
   }
   const total=o.subtotal_cents+o.delivery_fee_cents;
   if(!Number.isSafeInteger(total)||total<=0)return fail(res,400,'Total inválido.');
@@ -518,25 +528,24 @@ APP.post('/api/orders/:id/mercadopago',auth,only('customer'),active,async(req,re
     type:'online',processing_mode:'manual',capture_mode:'automatic_async',
     total_amount:mpMoney(total),external_reference:mpReference(id),
     payer:{email:o.email},
-    items:[{title:`Pedido #${id} en Emprendemos (prueba)`,unit_price:mpMoney(total),quantity:1}],
+    items:[{title:`Pedido #${id} en Emprendemos`,unit_price:mpMoney(total),quantity:1}],
     config:{online:{success_url:`${siteUrl}/?mp_return=success&panel=orders`,failure_url:`${siteUrl}/?mp_return=failure&panel=orders`,pending_url:`${siteUrl}/?mp_return=pending&panel=orders`,auto_return:'all'}}
   };
   const remote=await mpRequest('',{method:'POST',headers:{'X-Idempotency-Key':record.idempotency_key},body:JSON.stringify(body)});
   const safeUrl=(()=>{try{const u=new URL(remote.checkout_url);return u.protocol==='https:'&&/(^|\.)mercadopago\.com(\.mx)?$/.test(u.hostname)?u.toString():null;}catch{return null;}})();
   if(!/^ORD[A-Z0-9]{12,75}$/i.test(remote.id||'')||!safeUrl)throw new Error('Mercado Pago devolvió una respuesta sin orden o enlace seguro.');
-  db.prepare('UPDATE mp_test_orders SET mp_order_id=?,checkout_url=?,last_status=?,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE order_id=?')
+  db.prepare(`UPDATE ${table} SET mp_order_id=?,checkout_url=?,last_status=?,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE order_id=?`)
     .run(remote.id,safeUrl,String(remote.status||'created').slice(0,60),id);
-  res.json({checkout_url:safeUrl,test:true});
- }catch(e){console.error('Error al crear orden de prueba',e.message);return fail(res,502,'No se pudo generar el enlace de prueba. Revisa Railway Logs y Mercado Pago.');}
+  res.json({checkout_url:safeUrl,test:mpIsTest(),mode:mpMode()});
+ }catch(e){console.error('Error al crear orden Mercado Pago',e.message);return fail(res,502,'No se pudo generar el enlace de pago. Revisa Railway Logs y Mercado Pago.');}
  finally{mpCreating.delete(id);}
 });
 APP.get('/api/orders/:id/mercadopago-status',auth,only('customer'),active,async(req,res)=>{
  const id=Number(req.params.id);const o=db.prepare('SELECT id FROM orders WHERE id=? AND customer_id=?').get(id,req.user.id);
  if(!o)return fail(res,404,'Pedido no encontrado.');
  const m=mpRecord(id);if(!m?.mp_order_id)return res.json({paid:false,mpStatus:'not_started'});
- try{res.json(await mpReconcile(id,m.mp_order_id));}catch(e){console.error('Error consultando orden de prueba',e.message);fail(res,502,'No fue posible verificar el pago. Intenta más tarde.');}
+ try{res.json(await mpReconcile(id,m.mp_order_id));}catch(e){console.error('Error consultando orden Mercado Pago',e.message);fail(res,502,'No fue posible verificar el pago. Intenta más tarde.');}
 });
-// Webhook con validación HMAC. Si no hay firma secreta, se rechaza cualquier aviso.
 function mpSignatureOk(req,id){
  const secret=process.env.MERCADOPAGO_WEBHOOK_SECRET;
  const sig=String(req.get('x-signature')||'');const requestId=String(req.get('x-request-id')||'');
@@ -549,16 +558,16 @@ function mpSignatureOk(req,id){
  return crypto.timingSafeEqual(Buffer.from(hash,'hex'),Buffer.from(v1,'hex'));
 }
 APP.post('/api/mercadopago/webhook',async(req,res)=>{
- if(!mpEnabled()||!process.env.MERCADOPAGO_WEBHOOK_SECRET)return res.sendStatus(503);
+ if(!mpEnabled())return res.sendStatus(503);
  const id=String(req.query['data.id']||'');
  if(!mpSignatureOk(req,id))return res.sendStatus(401);
- const record=db.prepare('SELECT * FROM mp_test_orders WHERE mp_order_id=?').get(id);
- if(!record)return res.sendStatus(200); // Orden ajena, no tocamos datos.
+ const record=db.prepare(`SELECT * FROM ${mpTable()} WHERE mp_order_id=?`).get(id);
+ if(!record)return res.sendStatus(200);
  try{await mpReconcile(record.order_id,id);return res.sendStatus(200);}
  catch(e){console.error('Webhook Mercado Pago: falla conciliación',e.message);return res.sendStatus(503);}
 });
+APP.get('/api/config',(req,res)=>res.json({...settings(),mercadopagoTest:mpEnabled()&&mpIsTest(),mercadopagoLive:mpEnabled()&&!mpIsTest(),mercadopagoEnabled:mpEnabled(),mercadopagoMode:mpMode()}));
 
-APP.get('/api/config',(req,res)=>res.json({...settings(),mercadopagoTest:mpEnabled()}));
 APP.post('/api/register',authLimit,(req,res)=>{
  const {name,email,password,role,business_name,business_address,phone,hours,home_address}=req.body||{};
  const nm=short(name,70), em=short(email,160).toLowerCase(),pw=typeof password==='string'?password:'';
