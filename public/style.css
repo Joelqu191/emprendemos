@@ -132,3 +132,11 @@ body{padding-top:0 !important}
 .admin-order-detail summary span{display:flex;flex-direction:column;gap:3px;min-width:0}
 .admin-order-expanded{padding:8px 4px 12px}
 .admin-order-expanded .row-actions{margin-top:10px;display:flex;gap:8px;flex-wrap:wrap}
+
+/* Agrupación de pedidos y ganancias por usuario */
+.admin-section-dropdown{border-bottom:1px solid var(--line,#e5e7eb);padding:7px 0}
+.admin-section-dropdown>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;list-style:none;padding:12px 4px}
+.admin-section-dropdown>summary::-webkit-details-marker{display:none}
+.admin-section-dropdown>summary:after{content:'＋';font-weight:700;color:var(--muted,#64748b)}
+.admin-section-dropdown[open]>summary:after{content:'−'}
+.admin-section-dropdown .admin-order-expanded{padding:6px 4px 12px}
