@@ -38,6 +38,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS registration_authorizations (
 // conservando el precio neto que el vendedor ya había definido.
 db.exec(`CREATE TABLE IF NOT EXISTS app_migrations(key TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);`);
 // Campos de preparación: se guardan también como fotografía histórica en cada línea del pedido.
+const userCols=db.prepare("PRAGMA table_info(users)").all().map(c=>c.name);
+if(!userCols.includes('deleted_at'))db.exec("ALTER TABLE users ADD COLUMN deleted_at TEXT");
 const productCols=db.prepare("PRAGMA table_info(products)").all().map(c=>c.name);
 if(!productCols.includes('preparation_minutes'))db.exec("ALTER TABLE products ADD COLUMN preparation_minutes INTEGER NOT NULL DEFAULT 20 CHECK(preparation_minutes BETWEEN 1 AND 240)");
 const itemCols=db.prepare("PRAGMA table_info(order_items)").all().map(c=>c.name);
@@ -739,7 +741,7 @@ APP.post('/api/operator/registration-authorizations/:id/revoke',auth,only('opera
  res.json({ok:true});
 });
 APP.get('/api/operator/overview',auth,only('operator'),(req,res)=>res.json({
-  accounts:db.prepare("SELECT id,name,email,role,access_status,phone,home_address,created_at FROM users WHERE role IN ('customer','seller','driver') ORDER BY id DESC").all().map(a=>({...a,verification:a.role==='driver'?verification(a.id):null,vehicle:a.role==='driver'?vehicle(a.id):null})),
+  accounts:db.prepare("SELECT id,name,email,role,access_status,phone,home_address,created_at FROM users WHERE role IN ('customer','seller','driver') AND deleted_at IS NULL ORDER BY id DESC").all().map(a=>({...a,verification:a.role==='driver'?verification(a.id):null,vehicle:a.role==='driver'?vehicle(a.id):null})),
   incidents:db.prepare(`SELECT i.*,u.name AS driver_name FROM incidents i JOIN users u ON i.driver_id=u.id ORDER BY i.id DESC`).all(),
   settlements:db.prepare('SELECT * FROM settlements ORDER BY id DESC').all(),
   customerEvents:db.prepare(`SELECT e.*,c.name AS customer_name,o.name AS operator_name FROM customer_account_events e JOIN users c ON c.id=e.customer_id JOIN users o ON o.id=e.operator_id ORDER BY e.id DESC LIMIT 50`).all()
@@ -792,13 +794,16 @@ APP.get('/api/operator/overview',auth,only('operator'),(req,res)=>res.json({
  });
  APP.delete('/api/operator/customer/:id',auth,only('operator'),(req,res)=>{
  const id=Number(req.params.id);
- const customer=db.prepare("SELECT id,email FROM users WHERE id=? AND role='customer'").get(id);
+ const customer=db.prepare("SELECT id,email FROM users WHERE id=? AND role='customer' AND deleted_at IS NULL").get(id);
  if(!customer)return fail(res,404,'Cliente no encontrado.');
  const replacement=`deleted+${customer.id}.${Date.now()}@accounts.invalid`;
  db.transaction(()=>{
+  // Revoca el acceso y elimina datos de contacto/sesiones; los pedidos y asientos
+  // financieros se conservan anonimizados para no alterar liquidaciones ni auditoría.
   db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
-  // Se conserva la fila para no romper pedidos, pagos, calificaciones ni auditoría histórica.
-  db.prepare("UPDATE users SET name='Cuenta eliminada',email=?,password_hash=?,phone=NULL,home_address=NULL,access_status='suspended',customer_code=NULL WHERE id=?")
+  db.prepare('DELETE FROM push_subscriptions WHERE user_id=?').run(id);
+  db.prepare("UPDATE email_outbox SET recipient=? WHERE user_id=? AND status='pending'").run(replacement,id);
+  db.prepare("UPDATE users SET name='Cuenta eliminada',email=?,password_hash=?,phone=NULL,home_address=NULL,access_status='suspended',customer_code=NULL,deleted_at=CURRENT_TIMESTAMP WHERE id=?")
    .run(replacement,bcrypt.hashSync(crypto.randomBytes(32).toString('hex'),12),id);
  })();
  res.json({ok:true,email_released:customer.email});
