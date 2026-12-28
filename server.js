@@ -637,7 +637,28 @@ APP.get('/api/sellers',(req,res)=>res.json({sellers:db.prepare("SELECT id,busine
 APP.get('/api/products',(req,res)=>res.json({products:db.prepare(`SELECT p.*,u.business_name,u.business_address,u.hours FROM products p JOIN users u ON p.seller_id=u.id WHERE p.available=1 AND u.access_status='active' ORDER BY p.id DESC`).all()}));
 APP.get('/api/my-products',auth,only('seller'),(req,res)=>res.json({products:db.prepare('SELECT * FROM products WHERE seller_id=? ORDER BY id DESC').all(req.user.id)}));
 APP.post('/api/products',auth,only('seller'),active,(req,res)=>{const {name,description,price_cents,category,photo_url}=req.body||{};const preparation_minutes=Number(req.body?.preparation_minutes??20);if(!Number.isInteger(preparation_minutes)||preparation_minutes<1||preparation_minutes>240)return fail(res,400,'El tiempo de preparación debe estar entre 1 y 240 minutos.');if(short(name,100).length<2||!price(price_cents)||price_cents<=1500)return fail(res,400,'El precio final debe ser mayor a la comisión de $15.00 por unidad.');const u=short(photo_url,500);if(!photoUrlOk(u))return fail(res,400,'La foto debe tener una dirección HTTPS.');const r=db.prepare('INSERT INTO products(seller_id,name,description,price_cents,category,photo_url,preparation_minutes) VALUES(?,?,?,?,?,?,?)').run(req.user.id,short(name,100),short(description,500),price_cents,short(category,40)||'Comida',u,preparation_minutes);res.status(201).json({id:r.lastInsertRowid});});
-APP.patch('/api/products/:id',auth,only('seller'),active,(req,res)=>{const {name,description,price_cents,category,photo_url,available}=req.body||{};const preparation_minutes=Number(req.body?.preparation_minutes??20);if(!Number.isInteger(preparation_minutes)||preparation_minutes<1||preparation_minutes>240)return fail(res,400,'El tiempo de preparación debe estar entre 1 y 240 minutos.');if(short(name,100).length<2||!price(price_cents)||price_cents<=1500)return fail(res,400,'El precio final debe ser mayor a la comisión de $15.00 por unidad.');const u=short(photo_url,500);if(!photoUrlOk(u))return fail(res,400,'URL de foto inválida.');const r=db.prepare('UPDATE products SET name=?,description=?,price_cents=?,category=?,photo_url=?,available=?,preparation_minutes=? WHERE id=? AND seller_id=?').run(short(name,100),short(description,500),price_cents,short(category,40)||'Comida',u,available?1:0,preparation_minutes,req.params.id,req.user.id);if(!r.changes)return fail(res,404,'Producto no encontrado.');res.json({ok:true});});
+APP.patch('/api/products/:id',auth,only('seller'),active,(req,res)=>{
+ const id=Number(req.params.id);
+ const current=db.prepare('SELECT * FROM products WHERE id=? AND seller_id=?').get(id,req.user.id);
+ if(!current)return fail(res,404,'Producto no encontrado o no pertenece a tu negocio.');
+ const body=req.body||{};
+ const name=short(body.name??current.name,100);
+ const description=short(body.description??current.description,500);
+ const category=short(body.category??current.category,40)||'Comida';
+ const priceCents=body.price_cents===undefined?current.price_cents:Number(body.price_cents);
+ const prepRaw=body.preparation_minutes===undefined?current.preparation_minutes:Number(body.preparation_minutes);
+ const prep=Number(prepRaw);
+ const available=body.available===undefined?current.available:(body.available===true||body.available===1||body.available==='1'?1:0);
+ const photo=body.photo_url===undefined?current.photo_url:short(body.photo_url,500);
+ if(name.length<2)return fail(res,400,'El nombre del producto debe tener al menos 2 caracteres.');
+ if(!price(priceCents)||priceCents<=1500)return fail(res,400,'El precio final debe ser mayor a la comisión de $15.00 por unidad.');
+ if(!Number.isInteger(prep)||prep<1||prep>240)return fail(res,400,'El tiempo de preparación debe estar entre 1 y 240 minutos.');
+ if(!photoUrlOk(photo))return fail(res,400,'La foto debe ser una dirección HTTPS válida.');
+ const result=db.prepare('UPDATE products SET name=?,description=?,price_cents=?,category=?,photo_url=?,available=?,preparation_minutes=? WHERE id=? AND seller_id=?')
+  .run(name,description,priceCents,category,photo,available,prep,id,req.user.id);
+ if(!result.changes)return fail(res,409,'No se pudo guardar el producto. Actualiza la pantalla e inténtalo nuevamente.');
+ res.json({ok:true,product:db.prepare('SELECT * FROM products WHERE id=?').get(id)});
+});
 APP.delete('/api/products/:id',auth,only('seller'),active,(req,res)=>{const r=db.prepare('DELETE FROM products WHERE id=? AND seller_id=?').run(req.params.id,req.user.id);if(!r.changes)return fail(res,404,'Producto no encontrado.');res.json({ok:true});});
 APP.post('/api/orders',auth,only('customer'),active,(req,res)=>{
  const {items,notes,delivery_mode,delivery_details,delivery_reference}=req.body||{};const deliveryColony=short(req.body?.delivery_colony,100);const savedHome=String(req.user.home_address||'').trim();const address=delivery_mode==='home'&&savedHome.length>=8?savedHome:req.body?.address;const contactPhone=short(req.body?.contact_phone||req.user.phone,30);const whatsappPhone=short(req.body?.whatsapp_phone||req.user.phone,30);if(!Array.isArray(items)||!items.length||items.length>30||short(address,250).length<8)return fail(res,400,'Indica productos y dirección de entrega.');if(!/^[+\d\s().-]+$/.test(contactPhone)||contactPhone.replace(/\D/g,'').length<8||contactPhone.replace(/\D/g,'').length>15)return fail(res,400,'Agrega un número de contacto válido (8 a 15 dígitos).');if(!/^[+\d\s().-]+$/.test(whatsappPhone)||whatsappPhone.replace(/\D/g,'').length<8||whatsappPhone.replace(/\D/g,'').length>15)return fail(res,400,'Agrega un número de WhatsApp válido (8 a 15 dígitos).');if(!deliveryColony||deliveryColony.length<2)return fail(res,400,'Indica la colonia de entrega.');if(short(delivery_details,300).length>300||short(delivery_reference,300).length>300)return fail(res,400,'Los detalles y referencias no deben superar 300 caracteres.');
