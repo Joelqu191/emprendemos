@@ -26,6 +26,14 @@ CREATE TABLE IF NOT EXISTS incidents(id INTEGER PRIMARY KEY,order_id INTEGER NOT
 CREATE TABLE IF NOT EXISTS settlements(id INTEGER PRIMARY KEY,order_id INTEGER NOT NULL UNIQUE REFERENCES orders(id),driver_id INTEGER NOT NULL REFERENCES users(id),amount_cents INTEGER,status TEXT NOT NULL DEFAULT 'unconfigured',created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 `);
 
+db.exec(`CREATE TABLE IF NOT EXISTS registration_authorizations (
+ id INTEGER PRIMARY KEY, email TEXT NOT NULL COLLATE NOCASE,
+ role TEXT NOT NULL CHECK(role IN ('seller','driver')),
+ created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ consumed_at TEXT, consumed_user_id INTEGER REFERENCES users(id), revoked_at TEXT,
+ UNIQUE(email,role)
+);`);
+
 // Migración única: los precios existentes pasan a incluir $15 por unidad para Emprendemos,
 // conservando el precio neto que el vendedor ya había definido.
 db.exec(`CREATE TABLE IF NOT EXISTS app_migrations(key TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);`);
@@ -130,7 +138,7 @@ const roles=['customer','seller','driver'];
 const price=(x)=>Number.isSafeInteger(x)&&x>0&&x<=10000000;
 const tokenHash=x=>crypto.createHash('sha256').update(x).digest('hex');
 const demo=()=>process.env.PAYMENTS_MODE!=='production';
-const settings=()=>({demo:demo(),sellerFee:process.env.SELLER_ACCESS_FEE_CENTS?Number(process.env.SELLER_ACCESS_FEE_CENTS):null,driverFee:process.env.DRIVER_ACCESS_FEE_CENTS?Number(process.env.DRIVER_ACCESS_FEE_CENTS):null,deliveryPay:process.env.DELIVERY_PAY_CENTS?Number(process.env.DELIVERY_PAY_CENTS):null});
+const settings=()=>({demo:demo(),sellerFee:process.env.SELLER_ACCESS_FEE_CENTS?Number(process.env.SELLER_ACCESS_FEE_CENTS):null,driverFee:process.env.DRIVER_ACCESS_FEE_CENTS?Number(process.env.DRIVER_ACCESS_FEE_CENTS):null,deliveryPay:process.env.DELIVERY_PAY_CENTS!==undefined?Number(process.env.DELIVERY_PAY_CENTS):2500});
 
 // Repara liquidaciones de entregas ya completadas cuando DELIVERY_PAY_CENTS
 // se configura después de la entrega. Idempotente: no duplica movimientos.
@@ -577,8 +585,26 @@ APP.post('/api/register',authLimit,(req,res)=>{
  if(role==='customer'&&(short(home_address,250).length<8||typeof home_address!=='string'||home_address.trim().length>250))return fail(res,400,'Agrega tu domicilio completo.');
  const moto=role==='driver'?vehicleValues(req.body):null;
  if(role==='driver'&&!moto)return fail(res,400,'Completa marca, modelo, color y placa válida de tu motocicleta.');
- try {const access=role==='customer'?'active':'pending_payment';const r=db.prepare(`INSERT INTO users(name,email,password_hash,role,access_status,business_name,business_address,phone,hours) VALUES(?,?,?,?,?,?,?,?,?)`).run(nm,em,bcrypt.hashSync(pw,12),role,access,role==='seller'?short(business_name,100):null,role==='seller'?short(business_address,250):null,short(phone,30)||null,role==='seller'?short(hours,300)||'Horario por confirmar':null);if(role==='customer'){const code='EMP-'+crypto.randomBytes(4).toString('hex').toUpperCase();db.prepare('UPDATE users SET customer_code=?,home_address=? WHERE id=?').run(code,short(home_address,250),r.lastInsertRowid);}if(role==='driver')saveVehicle(r.lastInsertRowid,moto);session(res,r.lastInsertRowid);queueRegistration(r.lastInsertRowid,role);res.status(201).json({user:userView(db.prepare('SELECT * FROM users WHERE id=?').get(r.lastInsertRowid))});}
- catch(e){if(e.code?.startsWith('SQLITE_CONSTRAINT'))return fail(res,409,'Ese correo ya está registrado.');throw e;}
+ let registrationAuthorization=null;
+ if(role==='seller'||role==='driver'){
+  registrationAuthorization=db.prepare("SELECT * FROM registration_authorizations WHERE email=? AND role=? AND consumed_at IS NULL AND revoked_at IS NULL").get(em,role);
+  if(!registrationAuthorization)return fail(res,403,'Para completar tu registro como vendedor o repartidor, contacta al administrador de Emprendemos para solicitar tu alta.');
+ }
+ try {const access=role==='customer'?'active':'pending_payment';
+ const createAccount=db.transaction(()=>{
+  if(role==='seller'||role==='driver'){
+   const valid=db.prepare("SELECT id FROM registration_authorizations WHERE id=? AND email=? AND role=? AND consumed_at IS NULL AND revoked_at IS NULL").get(registrationAuthorization.id,em,role);
+   if(!valid)throw new Error('AUTHORIZATION_USED');
+  }
+  const r=db.prepare(`INSERT INTO users(name,email,password_hash,role,access_status,business_name,business_address,phone,hours) VALUES(?,?,?,?,?,?,?,?,?)`).run(nm,em,bcrypt.hashSync(pw,12),role,access,role==='seller'?short(business_name,100):null,role==='seller'?short(business_address,250):null,short(phone,30)||null,role==='seller'?short(hours,300)||'Horario por confirmar':null);
+  if(role==='seller'||role==='driver'){
+   const consumed=db.prepare("UPDATE registration_authorizations SET consumed_at=CURRENT_TIMESTAMP,consumed_user_id=? WHERE id=? AND consumed_at IS NULL AND revoked_at IS NULL").run(r.lastInsertRowid,registrationAuthorization.id);
+   if(!consumed.changes)throw new Error('AUTHORIZATION_USED');
+  }
+  return r;
+ });
+ const r=createAccount();if(role==='customer'){const code='EMP-'+crypto.randomBytes(4).toString('hex').toUpperCase();db.prepare('UPDATE users SET customer_code=?,home_address=? WHERE id=?').run(code,short(home_address,250),r.lastInsertRowid);}if(role==='driver')saveVehicle(r.lastInsertRowid,moto);session(res,r.lastInsertRowid);queueRegistration(r.lastInsertRowid,role);res.status(201).json({user:userView(db.prepare('SELECT * FROM users WHERE id=?').get(r.lastInsertRowid))});}
+ catch(e){if(e.message==='AUTHORIZATION_USED')return fail(res,403,'La autorización ya fue utilizada o revocada. Contacta al administrador.');if(e.code?.startsWith('SQLITE_CONSTRAINT'))return fail(res,409,'Ese correo ya está registrado.');throw e;}
 });
 APP.post('/api/login',authLimit,(req,res)=>{const em=short(req.body?.email,160).toLowerCase(),pw=req.body?.password;const u=db.prepare('SELECT * FROM users WHERE email=?').get(em);if(!u||typeof pw!=='string'||!bcrypt.compareSync(pw,u.password_hash))return fail(res,401,'Correo o contraseña incorrectos.');session(res,u.id);if(process.env.EMAIL_NOTIFY_LOGINS!=='false')queueEmail(u.id,'login:'+u.id+':'+crypto.randomUUID(),'Emprendemos · Nuevo inicio de sesión',notice('Tu cuenta acaba de iniciar sesión.'));res.json({user:userView(u)});});
 APP.post('/api/logout',auth,(req,res)=>{db.prepare('DELETE FROM sessions WHERE token_hash=?').run(tokenHash(req.cookies.emprendemos_session));res.clearCookie('emprendemos_session',{path:'/'});res.json({ok:true});});
@@ -688,6 +714,25 @@ APP.get('/api/my-finances',auth,only('seller','driver'),active,(req,res)=>{
   WHERE l.user_id=? ORDER BY l.id DESC LIMIT 50`).all(req.user.id);
  res.setHeader('Cache-Control','private, no-store');res.json({finance:rows,history,commission_cents:1500,commission_per_unit_cents:1500});
 });
+APP.get('/api/operator/registration-authorizations',auth,only('operator'),(req,res)=>{
+ const authorizations=db.prepare(`SELECT a.*,u.name AS registered_name FROM registration_authorizations a LEFT JOIN users u ON u.id=a.consumed_user_id ORDER BY a.id DESC LIMIT 300`).all();
+ res.setHeader('Cache-Control','private, no-store');res.json({authorizations});
+});
+APP.post('/api/operator/registration-authorizations',auth,only('operator'),(req,res)=>{
+ const email=short(req.body?.email,160).toLowerCase(),role=req.body?.role;
+ if(!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)||!['seller','driver'].includes(role))return fail(res,400,'Correo o tipo de cuenta inválido.');
+ if(db.prepare('SELECT id FROM users WHERE email=?').get(email))return fail(res,409,'Ese correo ya tiene una cuenta registrada.');
+ const existing=db.prepare('SELECT * FROM registration_authorizations WHERE email=? AND role=?').get(email,role);
+ if(existing&&existing.consumed_at)return fail(res,409,'Ese correo ya utilizó su autorización. Revisa la cuenta existente antes de volver a habilitarlo.');
+ if(existing)db.prepare('UPDATE registration_authorizations SET revoked_at=NULL,created_by=?,created_at=CURRENT_TIMESTAMP WHERE id=?').run(req.user.id,existing.id);
+ else db.prepare('INSERT INTO registration_authorizations(email,role,created_by) VALUES(?,?,?)').run(email,role,req.user.id);
+ res.status(201).json({ok:true});
+});
+APP.post('/api/operator/registration-authorizations/:id/revoke',auth,only('operator'),(req,res)=>{
+ const r=db.prepare('UPDATE registration_authorizations SET revoked_at=CURRENT_TIMESTAMP WHERE id=? AND consumed_at IS NULL AND revoked_at IS NULL').run(Number(req.params.id));
+ if(!r.changes)return fail(res,409,'La autorización no existe, ya fue utilizada o ya está revocada.');
+ res.json({ok:true});
+});
 APP.get('/api/operator/overview',auth,only('operator'),(req,res)=>res.json({
   accounts:db.prepare("SELECT id,name,email,role,access_status,phone,home_address,created_at FROM users WHERE role IN ('customer','seller','driver') ORDER BY id DESC").all().map(a=>({...a,verification:a.role==='driver'?verification(a.id):null,vehicle:a.role==='driver'?vehicle(a.id):null})),
   incidents:db.prepare(`SELECT i.*,u.name AS driver_name FROM incidents i JOIN users u ON i.driver_id=u.id ORDER BY i.id DESC`).all(),
@@ -769,7 +814,22 @@ APP.get('/api/operator/overview',auth,only('operator'),(req,res)=>res.json({
    FROM financial_cuts c JOIN users u ON u.id=c.created_by LEFT JOIN financial_cut_items i ON i.cut_id=c.id
    GROUP BY c.id ORDER BY c.id DESC LIMIT 50`).all();
   const cutItems=db.prepare(`SELECT i.*,i.proof_file IS NOT NULL AS has_proof,u.name,u.email,u.role FROM financial_cut_items i JOIN users u ON u.id=i.user_id ORDER BY i.cut_id DESC,u.name`).all();
-  res.json({commission_cents:1500,commission_per_unit_cents:1500,balances,totals,cuts,cutItems});
+  const movements=db.prepare(`
+   SELECT l.id,l.order_id,l.user_id,l.entry_type,l.amount_cents,l.status,l.created_at,
+    u.name AS beneficiary_name,u.role AS beneficiary_role,
+    o.subtotal_cents,o.delivery_fee_cents,o.status AS order_status,
+    s.name AS seller_name,d.name AS driver_name,
+    COALESCE((SELECT SUM(qty) FROM order_items oi WHERE oi.order_id=o.id),0) AS units,
+    COALESCE((SELECT GROUP_CONCAT(qty || ' × ' || name, ', ') FROM order_items oi WHERE oi.order_id=o.id),'Sin detalle de productos') AS items_summary
+   FROM financial_ledger l
+   LEFT JOIN users u ON u.id=l.user_id
+   LEFT JOIN orders o ON o.id=l.order_id
+   LEFT JOIN users s ON s.id=o.seller_id
+   LEFT JOIN users d ON d.id=o.driver_id
+   WHERE l.entry_type IN ('seller_earning','driver_earning','platform_commission')
+   ORDER BY l.id DESC LIMIT 250
+  `).all();
+  res.json({commission_cents:1500,commission_per_unit_cents:1500,balances,totals,cuts,cutItems,movements});
  });
  APP.post('/api/operator/finance/cuts',auth,only('operator'),(req,res)=>{
   const note=short(req.body?.note,200);
