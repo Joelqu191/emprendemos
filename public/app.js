@@ -291,6 +291,32 @@ function showCustomerOrderUpdate(order,previousStatus){
  overlay.innerHTML=`<section class="order-alert-window customer-order-update" role="dialog" aria-modal="true" aria-labelledby="customerOrderUpdateTitle"><div class="order-alert-head"><div><span class="order-alert-kicker">EMPRENDEMOS · ACTUALIZACIÓN</span><h2 id="customerOrderUpdateTitle">¡Tu pedido tiene novedades!</h2><p>Pedido #${Number(order.id)}</p></div><span class="order-alert-count">✓</span></div><div class="order-alert-list"><article class="order-alert-item"><div><b>${esc(labels[order.status]||order.status)}</b><p>${esc(messages[order.status]||'El estado de tu pedido fue actualizado.')}</p><small class="muted">Estado anterior: ${esc(labels[previousStatus]||previousStatus||'Registrado')}</small></div></article></div><button class="pill primary" id="closeCustomerOrderUpdate">Entendido</button></section>`;
  document.body.append(overlay);overlay.querySelector('#closeCustomerOrderUpdate')?.addEventListener('click',()=>overlay.remove());
 }
+let customerReceiptBusy=false;
+function showMandatoryReceiptOverlay(order){
+ if(me?.role!=='customer'||order.status!=='doorstep'||document.getElementById('mandatoryReceiptOverlay'))return;
+ const overlay=document.createElement('div');
+ overlay.id='mandatoryReceiptOverlay';
+ overlay.className='order-alert-overlay';
+ overlay.style.cssText='position:fixed;inset:0;z-index:100000;background:rgba(15,23,42,.78);display:flex;align-items:center;justify-content:center;padding:18px;backdrop-filter:blur(5px)';
+ overlay.innerHTML=`<section class="order-alert-window" role="dialog" aria-modal="true" aria-labelledby="receiptTitle" style="width:min(520px,100%);max-height:90vh;overflow:auto;text-align:center;padding:28px;border-radius:22px;background:#fff"><div style="font-size:54px;margin-bottom:8px">🛵</div><span class="order-alert-kicker">EMPRENDEMOS · CONFIRMACIÓN DE ENTREGA</span><h2 id="receiptTitle" style="margin:12px 0">¡Tu pedido está en tu puerta!</h2><p>El repartidor indicó que llegó con tu pedido <b>#${Number(order.id)}</b>.</p><p>Para finalizar la compra, confirma cuando tengas físicamente tu pedido.</p><div id="receiptConfirmError" class="small-text" role="alert" style="color:#b91c1c;margin:12px 0"></div><button id="confirmReceivedButton" class="pill primary" style="width:100%;min-height:52px;font-size:16px">¡Recibí mi pedido! ✅</button><small class="muted" style="display:block;margin-top:12px">Esta pantalla permanecerá abierta hasta que confirmes la recepción.</small></section>`;
+ document.body.append(overlay);
+ const btn=overlay.querySelector('#confirmReceivedButton');
+ btn.addEventListener('click',async()=>{
+  if(customerReceiptBusy)return;
+  customerReceiptBusy=true;btn.disabled=true;btn.textContent='Confirmando recepción…';
+  const error=overlay.querySelector('#receiptConfirmError');
+  try{
+   await send(`/orders/${Number(order.id)}/delivered`);
+   overlay.remove();
+   toast('¡Gracias! Confirmaste que recibiste tu pedido.');
+   await renderWorkspace();
+  }catch(e){
+   error.textContent=e?.message||'No se pudo confirmar. Intenta nuevamente.';
+   btn.disabled=false;btn.textContent='¡Recibí mi pedido! ✅';
+  }finally{customerReceiptBusy=false;}
+ });
+}
+
 async function pollCustomerOrderUpdates(){
  if(customerOrderOverlayBusy||!me||me.role!=='customer')return;
  customerOrderOverlayBusy=true;
@@ -299,15 +325,17 @@ async function pollCustomerOrderUpdates(){
   const changed=[];
   for(const order of data.orders||[]){
    const id=Number(order.id),current=String(order.status||'');
-   if(!customerKnownOrderStates.has(id)){customerKnownOrderStates.set(id,current);continue;}
+   if(!customerKnownOrderStates.has(id)){customerKnownOrderStates.set(id,current);if(current==='doorstep')showMandatoryReceiptOverlay(order);continue;}
    const previous=customerKnownOrderStates.get(id);
    if(previous!==current){customerKnownOrderStates.set(id,current);changed.push({order,previous});}
   }
   if(changed.length){
    // Actualiza las tarjetas y la barra de progreso sin recargar toda la página.
    await renderWorkspace();
+   const receiptOrder=(data.orders||[]).find(o=>o.status==='doorstep');
    const latest=changed[changed.length-1];
-   showCustomerOrderUpdate(latest.order,latest.previous);
+   if(receiptOrder)showMandatoryReceiptOverlay(receiptOrder);
+   else showCustomerOrderUpdate(latest.order,latest.previous);
   }
  }catch(e){console.warn('No se pudo revisar la actualización de pedidos del cliente',e);}
  finally{customerOrderOverlayBusy=false;}
