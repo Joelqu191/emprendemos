@@ -122,3 +122,13 @@ body{padding-top:0 !important}
  top:auto !important;
  z-index:auto !important;
 }
+
+/* Paneles administrativos compactos y desplegables */
+.admin-section-dropdown>summary,.admin-order-detail>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;list-style:none;padding:10px 2px}
+.admin-section-dropdown>summary::-webkit-details-marker,.admin-order-detail>summary::-webkit-details-marker{display:none}
+.admin-section-dropdown>summary:after,.admin-order-detail>summary:after{content:'＋';font-weight:700;color:var(--muted,#64748b);margin-left:8px}
+.admin-section-dropdown[open]>summary:after,.admin-order-detail[open]>summary:after{content:'−'}
+.admin-order-detail{border-bottom:1px solid var(--line,#e5e7eb);padding:4px 0}
+.admin-order-detail summary span{display:flex;flex-direction:column;gap:3px;min-width:0}
+.admin-order-expanded{padding:8px 4px 12px}
+.admin-order-expanded .row-actions{margin-top:10px;display:flex;gap:8px;flex-wrap:wrap}
