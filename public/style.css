@@ -35,3 +35,26 @@
 @media(max-width:560px){.order-alert-overlay{padding:10px}.order-alert-window{max-height:88vh;border-radius:16px}.order-alert-item{align-items:flex-start;flex-direction:column}.order-alert-item button{width:100%}.order-alert-foot{align-items:flex-start;flex-direction:column}.order-alert-head h2{font-size:19px}}
 
 .checkout-totals{margin:18px 0;padding:14px 16px;border:1px solid var(--line,#e5e7eb);border-radius:14px;background:var(--panel,#fff)}.checkout-total-row{display:flex;justify-content:space-between;gap:12px;padding:7px 0}.checkout-grand-total{border-top:1px solid var(--line,#e5e7eb);margin-top:6px;padding-top:13px;font-size:1.08rem}
+
+/* Emprendemos brand logo */
+.logo-image{display:flex;align-items:center;max-width:190px;min-width:0}
+.logo-image img{display:block;width:100%;height:126px;object-fit:contain;object-position:left center}
+.footer-logo{max-width:280px}
+.footer-logo img{height:112px;object-position:left center}
+/* Prominent customer order tracking */
+.customer-order-progress{margin:16px 0 18px;padding:20px;border:2px solid #f1b13d;border-radius:22px;background:linear-gradient(135deg,#fff8e7,#fff);box-shadow:0 8px 24px #8c5d1718}
+.customer-progress-heading{display:flex;align-items:center;gap:13px}
+.customer-progress-icon{width:54px;height:54px;flex:0 0 54px;display:grid;place-items:center;border-radius:17px;background:#ffdf91;font-size:29px}
+.customer-progress-heading small{font-size:10px;font-weight:900;letter-spacing:1.1px;color:#98702c}
+.customer-progress-heading h3{margin:3px 0 0;font-size:20px;color:#24201b}
+.customer-order-progress>p{margin:12px 0 16px;color:#62584b;font-size:14px}
+.customer-progress-track{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
+.customer-progress-step{display:flex;flex-direction:column;align-items:center;text-align:center;gap:7px;min-width:0;color:#a39a8e}
+.customer-progress-step>span{width:31px;height:31px;display:grid;place-items:center;border-radius:50%;background:#eee8dd;font-size:14px;font-weight:900}
+.customer-progress-step.completed>span{background:#246d43;color:white}
+.customer-progress-step.current>span{outline:4px solid #f7d99b;transform:scale(1.08)}
+.customer-progress-step small{font-size:10px;line-height:1.25;font-weight:800}
+.customer-progress-step.completed small{color:#315b40}
+.customer-payment-pending{padding:12px 14px;border-radius:12px;background:#fff0dc;color:#91531c;font-weight:800}
+.customer-order-progress.is-delivered{border-color:#76bb89;background:linear-gradient(135deg,#effbf1,#fff)}
+@media(max-width:600px){.logo-image{max-width:135px}.logo-image img{height:90px}.footer-logo{max-width:230px}.footer-logo img{height:90px}.customer-order-progress{padding:14px}.customer-progress-heading h3{font-size:17px}.customer-progress-track{gap:3px}.customer-progress-step small{font-size:8px}.customer-progress-step>span{width:27px;height:27px;font-size:12px}}
