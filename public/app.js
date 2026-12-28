@@ -393,11 +393,22 @@ async function renderWorkspace(){if(!me)return;$('#workspace').classList.remove(
  }));
  $('#createFinancialCut')?.addEventListener('click',handle(async()=>{const note=prompt('Nota del corte (opcional):')||'';const result=await send('/operator/finance/cuts',{note});toast('Corte #'+result.cut_id+' generado');await renderWorkspace()}));
  $$('[data-cut-pay]').forEach(b=>b.onclick=handle(async()=>{const proof=document.createElement('input');proof.type='file';proof.accept='image/jpeg,image/png,image/webp,application/pdf';proof.onchange=async()=>{const file=proof.files?.[0];if(!file)return;if(file.size>5*1024*1024)throw new Error('El comprobante no puede superar 5 MB.');const fd=new FormData();fd.append('proof',file);const resp=await fetch(`/api/operator/finance/cuts/${b.dataset.cutId}/pay/${b.dataset.userId}`,{method:'POST',credentials:'same-origin',body:fd});const result=await resp.json().catch(()=>({}));if(!resp.ok)throw new Error(result.error||'No se pudo registrar el pago.');toast('Pago y comprobante registrados');await renderWorkspace()};proof.click()}));
- $$('[data-edit-driver]').forEach(b=>b.onclick=()=>{
-  const driver=data.accounts.find(a=>a.id===Number(b.dataset.editDriver));if(!driver)return;
-  modal(`<h2>Editar datos del repartidor</h2><p class="muted small-text">Actualiza los datos personales después de verificar la identidad por un medio confiable.</p><form id="editDriverForm">${field('Nombre completo','name','text',driver.name,'required maxlength="100"')}${field('Correo electrónico','email','email',driver.email,'required maxlength="160"')}${field('Teléfono','phone','tel',driver.phone||'','maxlength="30"')}<button class="pill primary" type="submit">Guardar cambios</button></form>`);
-  $('#editDriverForm').onsubmit=handle(async e=>{e.preventDefault();await patch('/operator/driver/'+driver.id+'/profile',formData(e.target));close();toast('Datos del repartidor actualizados');await renderWorkspace();});
- });
+ $$('[data-edit-driver]').forEach(b=>b.onclick=handle(async()=>{
+  const driver=d.accounts.find(a=>String(a.id)===String(b.dataset.editDriver)&&a.role==='driver');
+  if(!driver)throw new Error('No se encontró la cuenta del repartidor. Actualiza el panel e inténtalo nuevamente.');
+  modal(`<h2>Editar datos del repartidor</h2><p class="muted small-text">Verifica los datos con el titular antes de guardar.</p><form id="editDriverForm">
+   <label class="field"><span>Nombre completo</span><input name="name" type="text" maxlength="100" value="${esc(driver.name||'')}" required></label>
+   <label class="field"><span>Correo electrónico</span><input name="email" type="email" maxlength="160" value="${esc(driver.email||'')}" required></label>
+   <label class="field"><span>Teléfono</span><input name="phone" type="tel" maxlength="30" value="${esc(driver.phone||'')}"></label>
+   <button class="pill primary" type="submit">Guardar cambios</button></form>`);
+  const form=$('#editDriverForm');
+  form.onsubmit=handle(async e=>{
+   e.preventDefault();
+   const values=formData(form);
+   await patch('/operator/driver/'+driver.id+'/profile',values);
+   close();toast('Datos del repartidor actualizados');await renderWorkspace();
+  });
+ }));
  $$('[data-review]').forEach(b=>b.onclick=handle(async()=>{const note=b.dataset.verdict==='approved'?'':(prompt('Explica el motivo al repartidor (sin datos sensibles):')||'');await send('/operator/driver-review/'+b.dataset.review,{status:b.dataset.verdict,note});toast('Verificación actualizada');await renderWorkspace();}));
  $$('[data-incident]').forEach(b=>b.onclick=handle(async()=>{await send('/operator/incident/'+b.dataset.incident,{status:b.dataset.resolution});toast('Reporte actualizado');renderWorkspace()}));return}
  const d=await api('/orders');orders=d.orders;let extra='';if(me.role==='seller'){const finances=await api('/my-finances');extra=sellerPanel()+personalFinancePanel(finances);}if(me.role==='driver'){const stats=(await api('/driver-stats')).stats;const reviews=(await api('/driver-reviews')).reviews;const finances=await api('/my-finances');extra=identityPanel()+driverPanel(stats)+driverReviewsPanel(reviews)+personalFinancePanel(finances)}if(me.role==='customer')extra=`<div class="panel"><h3>👤 Mi cuenta de cliente</h3><p>Teléfono: ${esc(me.phone||'Sin teléfono')}</p><p>Domicilio: ${esc(me.home_address||'Sin domicilio')}</p><button id="editCustomerProfile" class="pill outline tiny">Editar teléfono y domicilio</button><p>Tu código personal: <b>${esc(me.customer_code||'Pendiente')}</b></p><p class="muted small-text">Guarda tu código para identificar tus pedidos. No compartas tu contraseña.</p></div><div class="notice soft">🛍️ Explora el catálogo para hacer tu primer pedido. El pago digital se confirma automáticamente cuando Mercado Pago acredita la operación.</div>`;
