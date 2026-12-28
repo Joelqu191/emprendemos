@@ -396,17 +396,28 @@ async function renderWorkspace(){if(!me)return;$('#workspace').classList.remove(
  $$('[data-edit-driver]').forEach(b=>b.onclick=handle(async()=>{
   const driver=d.accounts.find(a=>String(a.id)===String(b.dataset.editDriver)&&a.role==='driver');
   if(!driver)throw new Error('No se encontró la cuenta del repartidor. Actualiza el panel e inténtalo nuevamente.');
-  modal(`<h2>Editar datos del repartidor</h2><p class="muted small-text">Verifica los datos con el titular antes de guardar.</p><form id="editDriverForm">
+  const v=driver.vehicle||{};
+  modal(`<h2>Editar registro del repartidor</h2><p class="muted small-text">Aquí puedes actualizar todos los datos solicitados durante el registro. La contraseña es opcional; déjala vacía para conservar la actual.</p><form id="editDriverForm">
+   <h3>Datos personales</h3>
    <label class="field"><span>Nombre completo</span><input name="name" type="text" maxlength="100" value="${esc(driver.name||'')}" required></label>
    <label class="field"><span>Correo electrónico</span><input name="email" type="email" maxlength="160" value="${esc(driver.email||'')}" required></label>
-   <label class="field"><span>Teléfono</span><input name="phone" type="tel" maxlength="30" value="${esc(driver.phone||'')}"></label>
-   <button class="pill primary" type="submit">Guardar cambios</button></form>`);
+   <label class="field"><span>Teléfono de contacto</span><input name="phone" type="tel" minlength="8" maxlength="30" value="${esc(driver.phone||'')}" required></label>
+   <h3>Datos de motocicleta</h3>
+   <label class="field"><span>Marca de motocicleta</span><input name="brand" type="text" maxlength="50" value="${esc(v.brand||'')}" required></label>
+   <label class="field"><span>Modelo de motocicleta</span><input name="model" type="text" maxlength="50" value="${esc(v.model||'')}" required></label>
+   <label class="field"><span>Color de motocicleta</span><input name="color" type="text" maxlength="40" value="${esc(v.color||'')}" required></label>
+   <label class="field"><span>Placa de motocicleta</span><input name="plate" type="text" maxlength="16" value="${esc(v.plate||'')}" required></label>
+   <h3>Acceso a la cuenta</h3>
+   <label class="field"><span>Nueva contraseña (opcional)</span><input name="password" type="password" minlength="10" maxlength="72" autocomplete="new-password" placeholder="Dejar vacía para no cambiarla"></label>
+   <button class="pill primary" type="submit">Guardar todos los datos</button></form>`);
   const form=$('#editDriverForm');
   form.onsubmit=handle(async e=>{
    e.preventDefault();
    const values=formData(form);
    await patch('/operator/driver/'+driver.id+'/profile',values);
-   close();toast('Datos del repartidor actualizados');await renderWorkspace();
+   close();
+   toast('Datos del repartidor actualizados'+(values.password?' y contraseña cambiada':''));
+   await renderWorkspace();
   });
  }));
  $$('[data-review]').forEach(b=>b.onclick=handle(async()=>{const note=b.dataset.verdict==='approved'?'':(prompt('Explica el motivo al repartidor (sin datos sensibles):')||'');await send('/operator/driver-review/'+b.dataset.review,{status:b.dataset.verdict,note});toast('Verificación actualizada');await renderWorkspace();}));
