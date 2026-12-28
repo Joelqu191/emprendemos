@@ -296,11 +296,18 @@ async function pollCustomerOrderUpdates(){
  customerOrderOverlayBusy=true;
  try{
   const data=await api('/orders');
+  const changed=[];
   for(const order of data.orders||[]){
    const id=Number(order.id),current=String(order.status||'');
    if(!customerKnownOrderStates.has(id)){customerKnownOrderStates.set(id,current);continue;}
    const previous=customerKnownOrderStates.get(id);
-   if(previous!==current){customerKnownOrderStates.set(id,current);showCustomerOrderUpdate(order,previous);}
+   if(previous!==current){customerKnownOrderStates.set(id,current);changed.push({order,previous});}
+  }
+  if(changed.length){
+   // Actualiza las tarjetas y la barra de progreso sin recargar toda la página.
+   await renderWorkspace();
+   const latest=changed[changed.length-1];
+   showCustomerOrderUpdate(latest.order,latest.previous);
   }
  }catch(e){console.warn('No se pudo revisar la actualización de pedidos del cliente',e);}
  finally{customerOrderOverlayBusy=false;}
