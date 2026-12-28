@@ -764,6 +764,41 @@ APP.post('/api/operator/registration-authorizations/:id/revoke',auth,only('opera
  if(!r.changes)return fail(res,409,'La autorización no existe, ya fue utilizada o ya está revocada.');
  res.json({ok:true});
 });
+APP.patch('/api/operator/orders/:id/status',auth,only('operator'),(req,res)=>{
+ const id=Number(req.params.id),status=String(req.body?.status||'');
+ const allowed=['paid','preparing','ready','shipping','doorstep','delivered','cancelled'];
+ if(!Number.isSafeInteger(id)||id<1||!allowed.includes(status))return fail(res,400,'Pedido o estado no válido.');
+ const order=db.prepare('SELECT * FROM orders WHERE id=?').get(id);
+ if(!order)return fail(res,404,'Pedido no encontrado.');
+ if(status==='paid'){
+  if(order.status!=='pending_payment')return fail(res,409,'Solo puedes confirmar como pagado un pedido pendiente de pago.');
+  db.transaction(()=>{
+   db.prepare("INSERT INTO payment_records(order_id,provider,method,status,amount_cents,provider_reference) VALUES(?,'admin_manual','manual','paid',?,'confirmed_by_admin') ON CONFLICT(order_id) DO UPDATE SET provider='admin_manual',method='manual',status='paid',amount_cents=excluded.amount_cents,provider_reference='confirmed_by_admin',updated_at=CURRENT_TIMESTAMP").run(id,order.subtotal_cents+order.delivery_fee_cents);
+   db.prepare("UPDATE orders SET status='paid',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending_payment'").run(id);
+  })();
+ }else{
+  const from=order.status;
+  if(from==='delivered'||from==='cancelled')return fail(res,409,'Un pedido entregado o cancelado no puede cambiarse desde aquí.');
+  if(status==='cancelled'&&from!=='pending_payment')return fail(res,409,'Solo puedes cancelar desde administración pedidos que aún no han sido pagados.');
+  db.prepare('UPDATE orders SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(status,id);
+ }
+ orderNotice(id,status);
+ res.json({ok:true,order:orderFull(id)});
+});
+APP.delete('/api/operator/orders/:id',auth,only('operator'),(req,res)=>{
+ const id=Number(req.params.id);
+ const order=db.prepare('SELECT id,status FROM orders WHERE id=?').get(id);
+ if(!order)return fail(res,404,'Pedido no encontrado.');
+ if(order.status!=='pending_payment')return fail(res,409,'Por seguridad, solo se pueden eliminar pedidos pendientes de pago. Los pedidos pagados deben conservar su historial.');
+ if(db.prepare("SELECT 1 FROM payment_records WHERE order_id=? AND status='paid'").get(id))return fail(res,409,'El pedido tiene un pago registrado y no puede eliminarse.');
+ const remove=db.transaction(()=>{
+  db.prepare('DELETE FROM mp_test_orders WHERE order_id=?').run(id);
+  db.prepare('DELETE FROM payment_records WHERE order_id=?').run(id);
+  db.prepare('DELETE FROM order_items WHERE order_id=?').run(id);
+  db.prepare('DELETE FROM orders WHERE id=? AND status=?').run(id,'pending_payment');
+ });
+ remove();res.json({ok:true});
+});
 APP.get('/api/operator/overview',auth,only('operator'),(req,res)=>res.json({
   accounts:db.prepare("SELECT id,name,email,role,access_status,phone,home_address,created_at FROM users WHERE role IN ('customer','seller','driver') AND deleted_at IS NULL ORDER BY id DESC").all().map(a=>({...a,verification:a.role==='driver'?verification(a.id):null,vehicle:a.role==='driver'?vehicle(a.id):null})),
   incidents:db.prepare(`SELECT i.*,u.name AS driver_name FROM incidents i JOIN users u ON i.driver_id=u.id ORDER BY i.id DESC`).all(),
