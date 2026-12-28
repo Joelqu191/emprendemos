@@ -280,6 +280,33 @@ async function pollOrderAlerts(){
  finally{orderAlertPollBusy=false;}
 }
 setInterval(pollOrderAlerts,5000);
+// Seguimiento superpuesto para clientes: avisa cuando cambia el estado de un pedido propio.
+const customerKnownOrderStates=new Map();
+let customerOrderOverlayBusy=false;
+function showCustomerOrderUpdate(order,previousStatus){
+ const labels={pending_payment:'Pendiente de pago',paid:'Pago confirmado',preparing:'En preparación',ready:'Listo para recoger',shipping:'En camino',doorstep:'El repartidor está llegando',delivered:'Pedido entregado',cancelled:'Pedido cancelado'};
+ const messages={paid:'Tu pago fue confirmado. El negocio ya puede comenzar a preparar tu pedido.',preparing:'El negocio está preparando tu pedido.',ready:'Tu pedido está listo y puede pasar a reparto.',shipping:'¡Tu pedido está en camino!',doorstep:'¡El repartidor está llegando a tu domicilio!',delivered:'Tu pedido fue entregado. ¡Gracias por comprar en Emprendemos!',cancelled:'Tu pedido fue cancelado. Si necesitas ayuda, contacta al administrador.'};
+ const old=document.getElementById('customerOrderUpdateOverlay');if(old)old.remove();
+ const overlay=document.createElement('div');overlay.id='customerOrderUpdateOverlay';overlay.className='order-alert-overlay';
+ overlay.innerHTML=`<section class="order-alert-window customer-order-update" role="dialog" aria-modal="true" aria-labelledby="customerOrderUpdateTitle"><div class="order-alert-head"><div><span class="order-alert-kicker">EMPRENDEMOS · ACTUALIZACIÓN</span><h2 id="customerOrderUpdateTitle">¡Tu pedido tiene novedades!</h2><p>Pedido #${Number(order.id)}</p></div><span class="order-alert-count">✓</span></div><div class="order-alert-list"><article class="order-alert-item"><div><b>${esc(labels[order.status]||order.status)}</b><p>${esc(messages[order.status]||'El estado de tu pedido fue actualizado.')}</p><small class="muted">Estado anterior: ${esc(labels[previousStatus]||previousStatus||'Registrado')}</small></div></article></div><button class="pill primary" id="closeCustomerOrderUpdate">Entendido</button></section>`;
+ document.body.append(overlay);overlay.querySelector('#closeCustomerOrderUpdate')?.addEventListener('click',()=>overlay.remove());
+}
+async function pollCustomerOrderUpdates(){
+ if(customerOrderOverlayBusy||!me||me.role!=='customer')return;
+ customerOrderOverlayBusy=true;
+ try{
+  const data=await api('/orders');
+  for(const order of data.orders||[]){
+   const id=Number(order.id),current=String(order.status||'');
+   if(!customerKnownOrderStates.has(id)){customerKnownOrderStates.set(id,current);continue;}
+   const previous=customerKnownOrderStates.get(id);
+   if(previous!==current){customerKnownOrderStates.set(id,current);showCustomerOrderUpdate(order,previous);}
+  }
+ }catch(e){console.warn('No se pudo revisar la actualización de pedidos del cliente',e);}
+ finally{customerOrderOverlayBusy=false;}
+}
+
+setInterval(pollCustomerOrderUpdates,5000);
 
 async function renderWorkspace(){if(!me)return;$('#workspace').classList.remove('hidden');$('#workspaceTitle').textContent={customer:'Mis pedidos y compras',seller:'Mi negocio',driver:'Mis entregas',operator:'Panel de operación'}[me.role];const area=$('#workspaceContent');if((me.role==='seller'||me.role==='driver')&&me.access_status!=='active'){area.innerHTML=pushPane()+(me.role==='driver'?identityPanel():'')+accessPanel();attachPushPane();bindIdentity();$('#demoActivate')?.addEventListener('click',handle(async()=>{await send('/demo-access');me=(await api('/me')).user;toast('Acceso de demostración activado');renderWorkspace()}));$('#registrationAuthorizationForm')?.addEventListener('submit',handle(async e=>{
    e.preventDefault();await send('/operator/registration-authorizations',formData(e.target));toast('Correo autorizado para registro');await renderWorkspace();
