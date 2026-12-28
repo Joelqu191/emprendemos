@@ -381,7 +381,7 @@ async function deliverPendingEmail(){
 }
 const mailWorker=setInterval(()=>{deliverPendingEmail().catch(e=>console.error('Error del trabajador de correos',e.message));},15000);
 mailWorker.unref();
-const orderFull=id=>{const o=db.prepare(`SELECT o.*,s.business_name AS seller_name,c.name AS customer_name,d.name AS driver_name FROM orders o JOIN users s ON o.seller_id=s.id JOIN users c ON o.customer_id=c.id LEFT JOIN users d ON o.driver_id=d.id WHERE o.id=?`).get(id);if(!o)return null;return {...o,driver_verified:o.driver_id?isVerified(o.driver_id):false,driver_vehicle:o.driver_id?vehicle(o.driver_id):null,items:db.prepare('SELECT name,qty,unit_price_cents FROM order_items WHERE order_id=?').all(id),rated:!!db.prepare('SELECT id FROM ratings WHERE order_id=?').get(id)};};
+const orderFull=id=>{const o=db.prepare(`SELECT o.*,s.business_name AS seller_name,s.business_address AS seller_address,c.name AS customer_name,d.name AS driver_name FROM orders o JOIN users s ON o.seller_id=s.id JOIN users c ON o.customer_id=c.id LEFT JOIN users d ON o.driver_id=d.id WHERE o.id=?`).get(id);if(!o)return null;return {...o,driver_verified:o.driver_id?isVerified(o.driver_id):false,driver_vehicle:o.driver_id?vehicle(o.driver_id):null,items:db.prepare('SELECT name,qty,unit_price_cents FROM order_items WHERE order_id=?').all(id),rated:!!db.prepare('SELECT id FROM ratings WHERE order_id=?').get(id)};};
 
 
 APP.post('/api/driver/vehicle',auth,only('driver'),(req,res)=>{
