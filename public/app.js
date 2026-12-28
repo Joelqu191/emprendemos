@@ -126,9 +126,10 @@ function productEditor(p=null){
   if(!file.type.startsWith('image/')){toast('Selecciona una imagen válida.');return;}
   const reader=new FileReader();reader.onload=()=>{preview.innerHTML='';const img=document.createElement('img');img.src=reader.result;img.alt='Vista previa del platillo';preview.append(img);};reader.readAsDataURL(file);
  });
- $('#productForm').onsubmit=handle(async e=>{
+ const productForm=$('#productForm');
+ const saveProduct=handle(async e=>{
   e.preventDefault();
-  const form=e.currentTarget,data=formData(form),chosen=form.querySelector('#photoFile')?.files?.[0];
+  const form=productForm,data=formData(form),chosen=form.querySelector('#photoFile')?.files?.[0];
   const sellerPrice=Number(data.price),prep=Number(data.preparation_minutes);
   if(!Number.isFinite(sellerPrice)||sellerPrice<=0)throw new Error('Escribe un precio válido.');
   if(!Number.isInteger(prep)||prep<1||prep>240)throw new Error('El tiempo debe ser un número entero entre 1 y 240 minutos.');
@@ -148,6 +149,11 @@ function productEditor(p=null){
   if(p)await patch('/products/'+p.id,data);else await send('/products',data);
   close();toast(p?'Producto actualizado correctamente':'Producto publicado correctamente');
   await loadProducts();await renderWorkspace();
+ });
+ productForm.addEventListener('submit',saveProduct);
+ productForm.querySelector('button[type="submit"]')?.addEventListener('click',e=>{
+  e.preventDefault();
+  if(productForm.reportValidity())productForm.requestSubmit();
  });
 }
 function personalFinancePanel(data){
