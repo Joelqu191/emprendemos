@@ -47,21 +47,43 @@ function modal(html){$('#modalContent').innerHTML=html;$('#modalLayer').classLis
 function close(){ $('#modalLayer').classList.add('hidden'); }
 function field(label,name,type='text',value='',extra=''){return `<label class="field"><span>${label}</span><input name="${name}" type="${type}" value="${esc(value)}" ${extra}></label>`}
 function formData(form){return Object.fromEntries(new FormData(form).entries())}
-let businessPickerMap=null,businessPickerMarker=null;
-function initBusinessPicker(){
- const el=document.getElementById('businessMap');
- if(!el||!window.L)return;
- const latInput=document.getElementById('business_lat'),lngInput=document.getElementById('business_lng');
- const lat=Number(latInput?.value)||23.6725,lng=Number(lngInput?.value)||-100.1815;
- if(businessPickerMap){businessPickerMap.remove();businessPickerMap=null;businessPickerMarker=null;}
- businessPickerMap=L.map(el).setView([lat,lng],14);
- L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap'}).addTo(businessPickerMap);
- businessPickerMarker=L.marker([lat,lng],{draggable:true}).addTo(businessPickerMap);
- const update=(p)=>{latInput.value=p.lat.toFixed(7);lngInput.value=p.lng.toFixed(7);const label=document.getElementById('businessMapCoords');if(label)label.textContent=`Ubicación seleccionada: ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`;};
- businessPickerMap.on('click',e=>{businessPickerMarker.setLatLng(e.latlng);update(e.latlng);});
- businessPickerMarker.on('dragend',()=>update(businessPickerMarker.getLatLng()));
- setTimeout(()=>businessPickerMap.invalidateSize(),150);
+let businessPickerMap=null,businessPickerMarker=null,businessPickerInitToken=0;
+function ensureLeaflet(){
+ if(window.L)return Promise.resolve(true);
+ return new Promise(resolve=>{
+  let script=document.querySelector('script[data-leaflet-loader]');
+  if(!script){
+   script=document.createElement('script');script.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';script.dataset.leafletLoader='1';
+   script.onload=()=>resolve(!!window.L);script.onerror=()=>resolve(false);document.head.appendChild(script);
+  }else{
+   let attempts=0;const wait=()=>{if(window.L)return resolve(true);if(attempts++>30)return resolve(false);setTimeout(wait,100);};wait();
+  }
+ });
 }
+function initBusinessPicker(){
+ const token=++businessPickerInitToken;
+ const el=document.getElementById('businessMap');
+ if(!el)return;
+ const showError=()=>{if(el&&!window.L)el.innerHTML='<div class="business-map-error">No se pudo cargar el mapa. Revisa tu conexión e intenta abrir nuevamente el registro.</div>';};
+ ensureLeaflet().then(ok=>{
+  if(!ok){showError();return;}
+  if(token!==businessPickerInitToken||!document.getElementById('businessMap'))return;
+  const mapEl=document.getElementById('businessMap');
+  const latInput=document.getElementById('business_lat'),lngInput=document.getElementById('business_lng');
+  if(!latInput||!lngInput)return;
+  const lat=Number(latInput.value)||23.6725,lng=Number(lngInput.value)||-100.1815;
+  if(businessPickerMap){businessPickerMap.remove();businessPickerMap=null;businessPickerMarker=null;}
+  businessPickerMap=L.map(mapEl).setView([lat,lng],15);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap'}).addTo(businessPickerMap);
+  businessPickerMarker=L.marker([lat,lng],{draggable:true}).addTo(businessPickerMap);
+  const update=p=>{latInput.value=p.lat.toFixed(7);lngInput.value=p.lng.toFixed(7);const label=document.getElementById('businessMapCoords');if(label)label.textContent=`Ubicación seleccionada: ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`;};
+  businessPickerMap.on('click',e=>{businessPickerMarker.setLatLng(e.latlng);update(e.latlng);});
+  businessPickerMarker.on('dragend',()=>update(businessPickerMarker.getLatLng()));
+  requestAnimationFrame(()=>businessPickerMap?.invalidateSize());
+  setTimeout(()=>businessPickerMap?.invalidateSize(),350);
+ });
+}
+
 function authModal(role='customer',isLogin=false){const roleChoices=`<label class="field"><span>Quiero participar como</span><select name="role" id="roleChoice"><option value="customer" ${role==='customer'?'selected':''}>🛍️ Cliente</option><option value="seller" ${role==='seller'?'selected':''}>👩‍🍳 Vendedor</option><option value="driver" ${role==='driver'?'selected':''}>🛵 Repartidor</option></select></label>`;
  modal(`<span class="kicker">${isLogin?'BIENVENIDO DE NUEVO':'ÚNETE A NUESTRA COMUNIDAD'}</span><h2>${isLogin?'Iniciar sesión':'Crear mi cuenta'} ✨</h2><form id="authForm">${isLogin?'':roleChoices+field('Tu nombre','name','text','', 'required maxlength="70"')} ${field('Correo electrónico','email','email','', 'required autocomplete="email"')}${field('Contraseña (mínimo 10 caracteres)','password','password','',`required minlength="${isLogin?1:10}" autocomplete="${isLogin?'current-password':'new-password'}"`)}${!isLogin?`<div id="customerFields">${field('Teléfono de contacto','phone','tel','', 'required minlength="8" maxlength="30" autocomplete="tel"')}${field('Domicilio completo','home_address','text','', 'required minlength="8" maxlength="250" autocomplete="street-address"')}</div>`:''}<div id="roleExtra"></div><div class="form-actions"><button class="pill primary" type="submit">${isLogin?'Entrar':'Crear cuenta'} ↗</button><button class="link" type="button" id="switchAuth">${isLogin?'Crear cuenta':'Ya tengo cuenta'}</button></div></form>`);
  const extra=()=>{const r=$('#roleChoice')?.value;if(!r)return;const cf=$('#customerFields');cf.classList.toggle('hidden',r!=='customer');cf.querySelectorAll('input').forEach(i=>i.disabled=r!=='customer');$('#roleExtra').innerHTML=r==='seller'?field('Nombre del negocio','business_name','text','', 'required')+field('Dirección del negocio','business_address','text','', 'required')+`<div class="field"><span>📍 Ubicación aproximada del negocio en Doctor Arroyo</span><p class="muted small-text">Mueve el marcador o toca el mapa para señalar dónde recogerá el repartidor.</p><div id="businessMap" class="business-map"></div><input type="hidden" name="business_lat" id="business_lat" value="23.6725"><input type="hidden" name="business_lng" id="business_lng" value="-100.1815"><small id="businessMapCoords" class="muted">Ubicación aproximada: centro de Doctor Arroyo</small></div>`+field('Teléfono','phone','tel','', 'required minlength="8" maxlength="30" autocomplete="tel"')+field('Horario (ejemplo: lun-sáb 9:00-18:00)','hours','text') : r==='driver'?field('Teléfono de contacto','phone','tel','', 'required minlength="8" maxlength="30" autocomplete="tel"')+field('Marca de motocicleta','brand','text','', 'required maxlength="50"')+field('Modelo de motocicleta','model','text','', 'required maxlength="50"')+field('Color de motocicleta','color','text','', 'required maxlength="40"')+field('Placa de motocicleta','plate','text','', 'required maxlength="16"'):''};extra();initBusinessPicker();$('#roleChoice')?.addEventListener('change',()=>{extra();initBusinessPicker();});
