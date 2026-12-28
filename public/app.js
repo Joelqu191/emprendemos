@@ -105,10 +105,10 @@ function accessPanel(){const fee=me.role==='seller'?config.sellerFee:config.driv
 function productEditor(p=null){
  const currentPrep=Number(p?.preparation_minutes)||20;
  modal(`<span class="kicker">TU MENÚ</span><h2>${p?'Editar':'Publicar'} producto 🍲</h2>
- <form id="productForm">
+ <form id="productForm" novalidate>
   ${field('Nombre del platillo','name','text',p?.name||'','required maxlength="100"')}
   <label class="field"><span>Descripción</span><textarea name="description" maxlength="500">${esc(p?.description||'')}</textarea></label>
-  <label class="field"><span>⏱️ Tiempo aproximado de preparación</span><div class="row"><input name="preparation_minutes" type="number" min="1" max="240" step="1" required value="${currentPrep}"><span class="muted">minutos</span></div><small class="muted">Indica cuánto tardas normalmente en preparar este producto. El cliente podrá verlo antes de pedir.</small></label>
+  <label class="field"><span>⏱️ Tiempo aproximado de preparación</span><div class="row"><input name="preparation_minutes" type="number" min="1" max="240" step="1" required value="${currentPrep}"><span class="muted">minutos</span></div><small class="muted">El cliente podrá ver este tiempo antes de pedir.</small></label>
   <div class="form-grid">
    ${field('¿Cuánto quieres recibir por unidad?','price','number',p?((p.price_cents-1500)/100).toFixed(2):'','required min="0.01" step="0.01"')}
    <div class="notice" style="grid-column:1/-1">💡 Emprendemos agrega automáticamente $15.00 por unidad vendida.</div>
@@ -118,43 +118,50 @@ function productEditor(p=null){
   <div id="photoPreview" class="photo-preview">${p?.photo_url?`<img src="${esc(p.photo_url)}" alt="Foto actual">`:''}</div>
   <details class="photo-url-details"><summary>Usar enlace HTTPS en su lugar (opcional)</summary>${field('URL de la foto','photo_url','url',p?.photo_url||'')}</details>
   <label class="field"><span>Disponibilidad</span><select name="available"><option value="1" ${p?.available!==0?'selected':''}>Disponible</option><option value="0" ${p?.available===0?'selected':''}>Agotado / oculto</option></select></label>
-  <button class="pill primary" type="submit">Guardar producto ↗</button>
+  <div id="productSaveStatus" class="small-text muted" role="status" aria-live="polite"></div>
+  <button id="saveProductButton" class="pill primary" type="button">Guardar producto ↗</button>
  </form>`);
+ const form=$('#productForm'),saveButton=$('#saveProductButton'),status=$('#productSaveStatus');
  $('#photoFile')?.addEventListener('change',e=>{
   const file=e.target.files?.[0],preview=$('#photoPreview');
   if(!file){preview.innerHTML=p?.photo_url?`<img src="${esc(p.photo_url)}" alt="Foto actual">`:'';return;}
   if(!file.type.startsWith('image/')){toast('Selecciona una imagen válida.');return;}
   const reader=new FileReader();reader.onload=()=>{preview.innerHTML='';const img=document.createElement('img');img.src=reader.result;img.alt='Vista previa del platillo';preview.append(img);};reader.readAsDataURL(file);
  });
- const productForm=$('#productForm');
- const saveProduct=handle(async e=>{
-  e.preventDefault();
-  const form=productForm,data=formData(form),chosen=form.querySelector('#photoFile')?.files?.[0];
-  const sellerPrice=Number(data.price),prep=Number(data.preparation_minutes);
-  if(!Number.isFinite(sellerPrice)||sellerPrice<=0)throw new Error('Escribe un precio válido.');
-  if(!Number.isInteger(prep)||prep<1||prep>240)throw new Error('El tiempo debe ser un número entero entre 1 y 240 minutos.');
-  if(chosen){
-   if(chosen.size>5*1024*1024)throw new Error('La foto supera 5 MB.');
-   const fd=new FormData();fd.append('photo',chosen);
-   const r=await fetch('/api/product-image',{method:'POST',credentials:'same-origin',body:fd});
-   const result=await r.json().catch(()=>({}));
-   if(!r.ok)throw new Error(result.error||'No se pudo subir la foto.');
-   data.photo_url=result.url;
-  }else if(p?.photo_url&&!data.photo_url){data.photo_url=p.photo_url;}
-  delete data.photoFile;
-  data.price_cents=Math.round(sellerPrice*100)+1500;
-  data.preparation_minutes=prep;
-  data.available=data.available==='1';
-  delete data.price;
-  if(p)await patch('/products/'+p.id,data);else await send('/products',data);
-  close();toast(p?'Producto actualizado correctamente':'Producto publicado correctamente');
-  await loadProducts();await renderWorkspace();
- });
- productForm.addEventListener('submit',saveProduct);
- productForm.querySelector('button[type="submit"]')?.addEventListener('click',e=>{
-  e.preventDefault();
-  if(productForm.reportValidity())productForm.requestSubmit();
- });
+ const save=async()=>{
+  if(saveButton.disabled)return;
+  const name=form.elements.name.value.trim(),priceValue=Number(form.elements.price.value),prep=Number(form.elements.preparation_minutes.value);
+  if(name.length<2){status.textContent='Escribe un nombre de al menos 2 caracteres.';form.elements.name.focus();return;}
+  if(!Number.isFinite(priceValue)||priceValue<=0){status.textContent='Escribe un precio válido.';form.elements.price.focus();return;}
+  if(!Number.isInteger(prep)||prep<1||prep>240){status.textContent='El tiempo debe ser un número entero entre 1 y 240 minutos.';form.elements.preparation_minutes.focus();return;}
+  saveButton.disabled=true;saveButton.textContent='Guardando…';status.textContent='Guardando los cambios…';
+  try{
+   const data=formData(form),chosen=form.querySelector('#photoFile')?.files?.[0];
+   if(chosen){
+    if(chosen.size>5*1024*1024)throw new Error('La foto supera 5 MB.');
+    const fd=new FormData();fd.append('photo',chosen);
+    const r=await fetch('/api/product-image',{method:'POST',credentials:'same-origin',body:fd});
+    const result=await r.json().catch(()=>({}));
+    if(!r.ok)throw new Error(result.error||`No se pudo subir la foto (HTTP ${r.status}).`);
+    data.photo_url=result.url;
+   }else if(p?.photo_url&&!data.photo_url)data.photo_url=p.photo_url;
+   delete data.photoFile;
+   data.price_cents=Math.round(priceValue*100)+1500;
+   data.preparation_minutes=prep;
+   data.available=data.available==='1';
+   delete data.price;
+   const result=p?await patch('/products/'+p.id,data):await send('/products',data);
+   if(p&&result?.ok!==true)throw new Error('El servidor no confirmó la actualización del producto.');if(!p&&!result?.id)throw new Error('El servidor no confirmó la publicación del producto.');
+   close();toast(p?'Producto actualizado correctamente':'Producto publicado correctamente');
+   await loadProducts();await renderWorkspace();
+  }catch(err){
+   status.textContent=err?.message||'No se pudo guardar el producto.';
+   toast(status.textContent);
+   saveButton.disabled=false;saveButton.textContent='Guardar producto ↗';
+  }
+ };
+ saveButton.addEventListener('click',save);
+ form.addEventListener('submit',e=>{e.preventDefault();save();});
 }
 function personalFinancePanel(data){
  const f=data.finance;
