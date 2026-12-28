@@ -444,6 +444,16 @@ APP.post('/api/orders/:id/identity-report',auth,only('customer'),(req,res)=>{
  db.prepare('INSERT INTO incidents(order_id,driver_id,reporter_id,reason) VALUES(?,?,?,?)').run(o.id,o.driver_id,req.user.id,'IDENTIDAD: '+labels[category]+' — '+details);
  notifyOperator('identity-report:'+o.id+':'+req.user.id,'Emprendemos · Reporte de identidad',notice(`Se recibió un reporte de identidad del pedido #${o.id}. Revísalo en el panel de operación.`));res.json({ok:true,note:'Reporte enviado a revisión humana.'});
 });
+APP.patch('/api/operator/driver/:id/profile',auth,only('operator'),(req,res)=>{
+ const id=Number(req.params.id),driver=db.prepare("SELECT id FROM users WHERE id=? AND role='driver' AND deleted_at IS NULL").get(id);
+ if(!driver)return fail(res,404,'Repartidor no encontrado.');
+ const name=short(req.body?.name,100),email=normalize(req.body?.email).toLowerCase(),phone=short(req.body?.phone,30);
+ if(name.length<2)return fail(res,400,'El nombre debe tener al menos 2 caracteres.');
+ if(!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)||email.length>160)return fail(res,400,'Correo electrónico no válido.');
+ if(db.prepare('SELECT 1 FROM users WHERE email=? AND id<>? AND deleted_at IS NULL').get(email,id))return fail(res,409,'Ese correo ya está registrado en otra cuenta.');
+ db.prepare('UPDATE users SET name=?,email=?,phone=? WHERE id=? AND role=?').run(name,email,phone,id,'driver');
+ res.json({ok:true});
+});
 APP.post('/api/operator/driver-review/:id',auth,only('operator'),(req,res)=>{
  const status=req.body?.status,note=short(req.body?.note,300);
  if(!['approved','changes_requested','rejected'].includes(status))return fail(res,400,'Estado incorrecto.');
