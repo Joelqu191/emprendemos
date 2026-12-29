@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check public/app.js"
+    "check": "node --check server.js && node --check reset-test-finances.js && node --check public/app.js",
+    "test:reset": "node tests/reset-test-finances.test.js"
   },
   "engines": {
     "node": ">=20"

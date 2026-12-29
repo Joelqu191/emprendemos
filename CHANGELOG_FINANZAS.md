@@ -17,3 +17,11 @@
 - API sin caché; DATA_DIR o RAILWAY_VOLUME_MOUNT_PATH para almacenamiento persistente.
 - Mercado Pago sin cambios. Verificar en Railway que el volumen existente esté montado en /data y DATA_DIR=/data. No crear un volumen nuevo ni borrar la base existente. Hacer copia de seguridad antes del despliegue.
 - Validación local: sintaxis JavaScript; pendiente prueba funcional en Staging.
+
+
+## Transición a producción: reinicio financiero único
+- La variable `RESET_TEST_FINANCES_ONCE=true` autoriza el archivo y reinicio de los acumulados de prueba, exclusivamente en producción.
+- Se conserva la comisión actual de $15 por unidad y la tarifa del repartidor para las operaciones futuras.
+- Respaldo privado en el volumen; archivo contable de datos anteriores; pedidos de prueba fuera de los paneles activos.
+- No se eliminan las cuentas ni los productos. El reinicio queda registrado y no se repite.
+- Ver instrucciones y comprobaciones en `INSTRUCCIONES_REINICIO_FINANCIERO.md`.
