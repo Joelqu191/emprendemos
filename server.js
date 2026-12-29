@@ -985,7 +985,27 @@ APP.get('/api/operator/overview',auth,only('operator'),(req,res)=>res.json({
   queueEmail(Number(req.params.id),'access:'+req.params.id+':'+status+':'+Date.now(),'Emprendemos · Estado de acceso',notice(`El estado de tu cuenta cambió a: ${status}. Consulta tu panel.`));
   res.json({ok:true});
  });
- APP.delete('/api/operator/customer/:id',auth,only('operator'),(req,res)=>{
+ 
+APP.delete('/api/operator/driver/:id',auth,only('operator'),(req,res)=>{
+ const id=Number(req.params.id);
+ const driver=db.prepare("SELECT id,email FROM users WHERE id=? AND role='driver' AND deleted_at IS NULL").get(id);
+ if(!driver)return fail(res,404,'Repartidor no encontrado.');
+ const replacement=`deleted+driver.${driver.id}.${Date.now()}@accounts.invalid`;
+ try{
+  db.transaction(()=>{
+   db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+   db.prepare('DELETE FROM push_subscriptions WHERE user_id=?').run(id);
+   db.prepare("UPDATE email_outbox SET recipient=? WHERE user_id=? AND status='pending'").run(replacement,id);
+   db.prepare('DELETE FROM driver_verifications WHERE driver_id=?').run(id);
+   db.prepare('DELETE FROM driver_vehicles WHERE driver_id=?').run(id);
+   db.prepare("DELETE FROM registration_authorizations WHERE email=? AND role='driver'").run(driver.email);
+   db.prepare("UPDATE users SET name='Repartidor eliminado',email=?,password_hash=?,phone=NULL,access_status='suspended',deleted_at=CURRENT_TIMESTAMP WHERE id=?")
+    .run(replacement,bcrypt.hashSync(crypto.randomBytes(32).toString('hex'),12),id);
+  })();
+  res.json({ok:true,email_released:driver.email});
+ }catch(err){console.error('DRIVER_DELETE_FAILED',err);return fail(res,500,'No se pudo eliminar el registro. No se realizaron cambios.');}
+});
+APP.delete('/api/operator/customer/:id',auth,only('operator'),(req,res)=>{
  const id=Number(req.params.id);
  const customer=db.prepare("SELECT id,email FROM users WHERE id=? AND role='customer' AND deleted_at IS NULL").get(id);
  if(!customer)return fail(res,404,'Cliente no encontrado.');
