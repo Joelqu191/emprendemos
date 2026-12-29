@@ -1010,17 +1010,33 @@ APP.delete('/api/operator/customer/:id',auth,only('operator'),(req,res)=>{
  const customer=db.prepare("SELECT id,email FROM users WHERE id=? AND role='customer' AND deleted_at IS NULL").get(id);
  if(!customer)return fail(res,404,'Cliente no encontrado.');
  const replacement=`deleted+${customer.id}.${Date.now()}@accounts.invalid`;
- db.transaction(()=>{
-  // Revoca el acceso y elimina datos de contacto/sesiones; los pedidos y asientos
-  // financieros se conservan anonimizados para no alterar liquidaciones ni auditoría.
-  db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
-  db.prepare('DELETE FROM push_subscriptions WHERE user_id=?').run(id);
-  db.prepare("UPDATE email_outbox SET recipient=? WHERE user_id=? AND status='pending'").run(replacement,id);
-  db.prepare("UPDATE users SET name='Cuenta eliminada',email=?,password_hash=?,phone=NULL,home_address=NULL,access_status='suspended',customer_code=NULL,deleted_at=CURRENT_TIMESTAMP WHERE id=?")
-   .run(replacement,bcrypt.hashSync(crypto.randomBytes(32).toString('hex'),12),id);
- })();
- res.json({ok:true,email_released:customer.email});
+ try{
+  const cleanup=db.transaction(()=>{
+   const orderIds=db.prepare('SELECT id FROM orders WHERE customer_id=?').all(id).map(x=>x.id);
+   let commissionsRemoved=0;
+   if(orderIds.length){
+    const marks='('+orderIds.map(()=>'?').join(',')+')';
+    // Eliminar únicamente comisiones de esos pedidos que aún no fueron pagadas.
+    // Los movimientos liquidados se conservan como historial contable.
+    const unpaid=db.prepare(`SELECT id FROM financial_ledger WHERE order_id IN ${marks} AND status IN ('available','in_cut')`).all(...orderIds).map(x=>x.id);
+    if(unpaid.length){
+     const ledgerMarks='('+unpaid.map(()=>'?').join(',')+')';
+     db.prepare(`DELETE FROM financial_cut_items WHERE ledger_id IN ${ledgerMarks} AND status='pending'`).run(...unpaid);
+     db.prepare(`DELETE FROM financial_ledger WHERE id IN ${ledgerMarks} AND status IN ('available','in_cut')`).run(...unpaid);
+     commissionsRemoved=unpaid.length;
+    }
+   }
+   db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+   db.prepare('DELETE FROM push_subscriptions WHERE user_id=?').run(id);
+   db.prepare("UPDATE email_outbox SET recipient=? WHERE user_id=? AND status='pending'").run(replacement,id);
+   db.prepare("UPDATE users SET name='Cuenta eliminada',email=?,password_hash=?,phone=NULL,home_address=NULL,access_status='suspended',customer_code=NULL,deleted_at=CURRENT_TIMESTAMP WHERE id=?")
+    .run(replacement,bcrypt.hashSync(crypto.randomBytes(32).toString('hex'),12),id);
+   return {commissions_removed:commissionsRemoved};
+  })();
+  res.json({ok:true,email_released:customer.email,commissions_removed:cleanup.commissions_removed});
+ }catch(err){console.error('CUSTOMER_DELETE_FAILED',err);return fail(res,500,'No se pudo eliminar el cliente ni ajustar sus comisiones. No se realizaron cambios.');}
 });
+
 APP.post('/api/operator/customer/:id/access',auth,only('operator'),(req,res)=>{
   const status=req.body?.status,reason=short(req.body?.reason,500);
   if(!['active','suspended'].includes(status))return fail(res,400,'Estado de cliente no válido.');

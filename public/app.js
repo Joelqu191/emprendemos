@@ -467,7 +467,7 @@ async function renderWorkspace(){if(!me)return;$('#workspace').classList.remove(
   const row=b.closest('.list-row'),email=row?.querySelector('b')?.textContent||'';
   if(!confirm(`¿Eliminar la cuenta de ${email}? Se liberará su correo para un nuevo registro. Los pedidos y movimientos históricos se conservarán de forma anonimizada.`))return;
   const result=await del('/operator/customer/'+b.dataset.deleteCustomer);
-  toast(`Cuenta eliminada. Correo liberado: ${result.email_released}`);await renderWorkspace();
+  toast(`Cuenta eliminada. Correo liberado: ${result.email_released}. Comisiones de prueba retiradas: ${result.commissions_removed||0}.`);await renderWorkspace();
  }));
  $('#createFinancialCut')?.addEventListener('click',handle(async()=>{const note=prompt('Nota del corte (opcional):')||'';const result=await send('/operator/finance/cuts',{note});toast('Corte #'+result.cut_id+' generado');await renderWorkspace()}));
  $$('[data-cut-pay]').forEach(b=>b.onclick=handle(async()=>{const proof=document.createElement('input');proof.type='file';proof.accept='image/jpeg,image/png,image/webp,application/pdf';proof.onchange=async()=>{const file=proof.files?.[0];if(!file)return;if(file.size>5*1024*1024)throw new Error('El comprobante no puede superar 5 MB.');const fd=new FormData();fd.append('proof',file);const resp=await fetch(`/api/operator/finance/cuts/${b.dataset.cutId}/pay/${b.dataset.userId}`,{method:'POST',credentials:'same-origin',body:fd});const result=await resp.json().catch(()=>({}));if(!resp.ok)throw new Error(result.error||'No se pudo registrar el pago.');toast('Pago y comprobante registrados');await renderWorkspace()};proof.click()}));
