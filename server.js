@@ -14,6 +14,14 @@ import {fileURLToPath} from 'node:url';
 const ROOT=path.dirname(fileURLToPath(import.meta.url));
 const DATA=process.env.DATA_DIR||process.env.RAILWAY_VOLUME_MOUNT_PATH||path.join(ROOT,'data'); fs.mkdirSync(DATA,{recursive:true});
 const UPLOADS=path.join(DATA,'product-images'); fs.mkdirSync(UPLOADS,{recursive:true});
+// Cifrado de datos bancarios: llave privada persistida en el volumen de Railway.
+const PAYOUT_KEY_FILE=path.join(DATA,'payout-data.key');
+let PAYOUT_KEY;
+try{PAYOUT_KEY=fs.readFileSync(PAYOUT_KEY_FILE);if(PAYOUT_KEY.length!==32)throw new Error('Invalid payout key length');}
+catch(e){if(e.code!=='ENOENT')throw e;PAYOUT_KEY=crypto.randomBytes(32);try{fs.writeFileSync(PAYOUT_KEY_FILE,PAYOUT_KEY,{flag:'wx',mode:0o600});}catch(writeError){if(writeError.code!=='EEXIST')throw writeError;PAYOUT_KEY=fs.readFileSync(PAYOUT_KEY_FILE);}}
+function encryptPayoutDetails(value){const iv=crypto.randomBytes(12),cipher=crypto.createCipheriv('aes-256-gcm',PAYOUT_KEY,iv);const body=Buffer.concat([cipher.update(JSON.stringify(value),'utf8'),cipher.final()]);return JSON.stringify({v:1,iv:iv.toString('base64'),tag:cipher.getAuthTag().toString('base64'),data:body.toString('base64')});}
+function decryptPayoutDetails(value){if(!value)return null;try{const x=JSON.parse(value);if(x.v!==1)return null;const decipher=crypto.createDecipheriv('aes-256-gcm',PAYOUT_KEY,Buffer.from(x.iv,'base64'));decipher.setAuthTag(Buffer.from(x.tag,'base64'));return JSON.parse(Buffer.concat([decipher.update(Buffer.from(x.data,'base64')),decipher.final()]).toString('utf8'));}catch{return null;}}
+
 const db=new Database(path.join(DATA,'emprendemos.sqlite')); db.pragma('journal_mode=WAL'); db.pragma('foreign_keys=ON');
 db.exec(`
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('customer','seller','driver','operator')), access_status TEXT NOT NULL DEFAULT 'active', business_name TEXT, business_address TEXT, phone TEXT, hours TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
@@ -43,6 +51,7 @@ if(!userCols.includes('business_lat'))db.exec("ALTER TABLE users ADD COLUMN busi
 if(!userCols.includes('business_lng'))db.exec("ALTER TABLE users ADD COLUMN business_lng REAL");
 
 if(!userCols.includes('deleted_at'))db.exec("ALTER TABLE users ADD COLUMN deleted_at TEXT");
+if(!userCols.includes('payout_details_enc'))db.exec("ALTER TABLE users ADD COLUMN payout_details_enc TEXT");
 const productCols=db.prepare("PRAGMA table_info(products)").all().map(c=>c.name);
 if(!productCols.includes('preparation_minutes'))db.exec("ALTER TABLE products ADD COLUMN preparation_minutes INTEGER NOT NULL DEFAULT 20 CHECK(preparation_minutes BETWEEN 1 AND 240)");
 const itemCols=db.prepare("PRAGMA table_info(order_items)").all().map(c=>c.name);
@@ -785,6 +794,27 @@ APP.get('/api/driver-stats',auth,only('driver'),(req,res)=>{const x=db.prepare('
 // Operación humana para seguridad, incidencias y pagos. No se habilita sin credenciales configuradas.
 const oe=process.env.OPERATOR_EMAIL?.trim().toLowerCase(),op=process.env.OPERATOR_PASSWORD;
 if(oe&&op&&op.length>=12){const existing=db.prepare('SELECT id FROM users WHERE email=?').get(oe);if(!existing)db.prepare("INSERT INTO users(name,email,password_hash,role,access_status) VALUES('Operación',?,?, 'operator','active')").run(oe,bcrypt.hashSync(op,12));}
+APP.get('/api/payout-details',auth,only('seller','driver'),(req,res)=>{
+ const row=db.prepare('SELECT payout_details_enc FROM users WHERE id=?').get(req.user.id);
+ res.setHeader('Cache-Control','private, no-store');
+ res.json({details:decryptPayoutDetails(row?.payout_details_enc)||null});
+});
+APP.patch('/api/payout-details',auth,only('seller','driver'),(req,res)=>{
+ const bank=short(req.body?.bank,60);
+ const method=req.body?.method==='clabe'?'clabe':req.body?.method==='account'?'account':null;
+ const account=String(req.body?.account_number||'').replace(/\D/g,'');
+ const confirmation=String(req.body?.account_confirmation||'').replace(/\D/g,'');
+ const holder=short(req.body?.account_holder,100);
+ if(bank.length<2)return fail(res,400,'Escribe el nombre del banco.');
+ if(!method)return fail(res,400,'Selecciona si registrarás CLABE o número de cuenta.');
+ if(method==='clabe'&&account.length!==18)return fail(res,400,'La CLABE interbancaria debe tener exactamente 18 dígitos.');
+ if(method==='account'&&(account.length<6||account.length>20))return fail(res,400,'El número de cuenta debe tener entre 6 y 20 dígitos.');
+ if(confirmation!==account)return fail(res,400,'La confirmación no coincide con el número de cuenta o CLABE.');
+ if(holder.length<3)return fail(res,400,'Escribe el nombre completo del titular de la cuenta.');
+ const details={bank,method,account_number:account,account_holder:holder,updated_at:new Date().toISOString()};
+ db.prepare('UPDATE users SET payout_details_enc=? WHERE id=? AND role IN (?,?)').run(encryptPayoutDetails(details),req.user.id,'seller','driver');
+ res.setHeader('Cache-Control','private, no-store');res.json({ok:true,details});
+});
 APP.get('/api/my-finances',auth,only('seller','driver'),active,(req,res)=>{
  const rows=db.prepare(`SELECT
   COALESCE(SUM(CASE WHEN status='available' THEN amount_cents ELSE 0 END),0) AS available_cents,
@@ -936,7 +966,7 @@ APP.post('/api/operator/customer/:id/access',auth,only('operator'),(req,res)=>{
   res.json({ok:true});
  });
  APP.get('/api/operator/finance',auth,only('operator'),(req,res)=>{
-  const balances=db.prepare(`SELECT u.id,u.name,u.email,u.role,
+  const balances=db.prepare(`SELECT u.id,u.name,u.email,u.role,u.payout_details_enc,
    COALESCE(SUM(CASE WHEN l.status='available' THEN l.amount_cents ELSE 0 END),0) AS available_cents,
    COALESCE(SUM(CASE WHEN l.status='in_cut' THEN l.amount_cents ELSE 0 END),0) AS in_cut_cents,
    COALESCE(SUM(CASE WHEN l.status='settled' THEN l.amount_cents ELSE 0 END),0) AS settled_cents
@@ -949,7 +979,8 @@ APP.post('/api/operator/customer/:id/access',auth,only('operator'),(req,res)=>{
   const cuts=db.prepare(`SELECT c.*,u.name AS operator_name,COUNT(i.id) AS items_count,COALESCE(SUM(i.amount_cents),0) AS total_cents
    FROM financial_cuts c JOIN users u ON u.id=c.created_by LEFT JOIN financial_cut_items i ON i.cut_id=c.id
    GROUP BY c.id ORDER BY c.id DESC LIMIT 50`).all();
-  const cutItems=db.prepare(`SELECT i.*,i.proof_file IS NOT NULL AS has_proof,u.name,u.email,u.role FROM financial_cut_items i JOIN users u ON u.id=i.user_id ORDER BY i.cut_id DESC,u.name`).all();
+  const cutItems=db.prepare(`SELECT i.*,i.proof_file IS NOT NULL AS has_proof,u.name,u.email,u.role,u.payout_details_enc FROM financial_cut_items i JOIN users u ON u.id=i.user_id ORDER BY i.cut_id DESC,u.name`).all().map(x=>({...x,payout_details:decryptPayoutDetails(x.payout_details_enc)}));
+  const balancesWithPayout=balances.map(x=>({...x,payout_details:decryptPayoutDetails(x.payout_details_enc)}));
   const movements=db.prepare(`
    SELECT l.id,l.order_id,l.user_id,l.entry_type,l.amount_cents,l.status,l.created_at,
     u.name AS beneficiary_name,u.role AS beneficiary_role,
@@ -965,7 +996,7 @@ APP.post('/api/operator/customer/:id/access',auth,only('operator'),(req,res)=>{
    WHERE l.entry_type IN ('seller_earning','driver_earning','platform_commission')
    ORDER BY l.id DESC LIMIT 250
   `).all();
-  res.json({commission_cents:1500,commission_per_unit_cents:1500,balances,totals,cuts,cutItems,movements});
+  res.json({commission_cents:1500,commission_per_unit_cents:1500,balances:balancesWithPayout,totals,cuts,cutItems,movements});
  });
  APP.post('/api/operator/finance/cuts',auth,only('operator'),(req,res)=>{
   const note=short(req.body?.note,200);

@@ -148,3 +148,7 @@ body{padding-top:0 !important}
 .business-map{display:block!important;width:100%;height:320px;min-height:320px;background:#e8eee8;border:1px solid var(--line,#d8ded8);border-radius:14px;overflow:hidden;position:relative;z-index:1}
 .business-map .leaflet-container{width:100%;height:100%;font:inherit}
 .business-map-error{padding:18px;color:#8a341f;font-size:14px}
+
+.payout-details-panel{border:1px solid var(--line,#e5e7eb)}
+#payoutDetailsForm{display:grid;gap:12px}
+#payoutDetailsForm input,#payoutDetailsForm select{max-width:100%}
