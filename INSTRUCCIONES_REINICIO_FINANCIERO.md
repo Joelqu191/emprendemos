@@ -5,7 +5,7 @@ Este ZIP mantiene las reglas vigentes (comisión de $15 MXN por producto vendido
 ## Antes de desplegar
 
 1. Detén temporalmente el ingreso de pedidos, pagos y cortes. Haz la transición antes de aceptar la primera venta real.
-2. Verifica en el panel de Mercado Pago que los cobros anteriores fueron exclusivamente pruebas, incluso si hubo registros locales etiquetados como live. Revisa/cierra enlaces de prueba pendientes en Mercado Pago; el reinicio local no cancela cobros remotos ni hace reembolsos.
+2. Confirma que todos los pedidos y movimientos anteriores pertenecen a la etapa de pruebas, incluido el pago realizado con dinero propio. Ese pago también quedará excluido de comisiones y ganancias nuevas. Su registro y referencia se conservarán únicamente como historial de auditoría.
 3. Haz una copia de seguridad del volumen existente de Railway. Conserva el volumen, la base SQLite y los archivos privados. No montes otro volumen vacío. No uses la limpieza anterior de cuentas de prueba porque no es necesaria.
 4. Descomprime este ZIP y copia el contenido de la carpeta `emprendemos-main` a la raíz del repositorio de GitHub. Conserva `public/`, `tests/` y el nuevo archivo `reset-test-finances.js` junto a `server.js`. Confirma el commit de la rama conectada al servicio de producción. Coordina los cambios de variables y el despliegue para evitar recibir ventas durante la transición.
 
@@ -21,7 +21,7 @@ En Variables del servicio, usa las siguientes variables antes del primer arranqu
 
 Mantén el montaje y `DATA_DIR` actuales (normalmente `/data`), tus credenciales privadas del administrador y la tarifa vigente `DELIVERY_PAY_CENTS` (2500 para $25). Para cobrar realmente, el token y secreto de webhook de Mercado Pago deben ser los de producción correctamente configurados. No subas credenciales ni bases de datos a GitHub.
 
-Si el arranque registra `FINANCE_RESET_BLOCKED` por existir registros en `mp_live_orders`, el reinicio se detiene sin borrar saldos. Comprueba las operaciones en Mercado Pago; **solo si confirmas que absolutamente todas fueron pruebas**, añade `RESET_CONFIRM_LIVE_RECORDS_ARE_TEST=true` y vuelve a desplegar. Si hubo dinero real previo, no autorices ese reinicio; se necesita una separación por operación.
+Ya no se bloquea el arranque por la presencia de filas en `mp_live_orders`. Todos los pedidos previos (incluido el pago propio que mencionaste) se marcan como archivados y se excluyen del libro financiero operativo. Las referencias de pago se conservan para auditoría; no se borran cobros en Mercado Pago ni se ejecutan reembolsos. No agregues la variable `RESET_CONFIRM_LIVE_RECORDS_ARE_TEST`.
 
 ## Qué ocurre al arrancar
 
@@ -36,7 +36,7 @@ Si el arranque registra `FINANCE_RESET_BLOCKED` por existir registros en `mp_liv
 
 1. Busca `FINANCE_RESET_APPLIED` en los logs de Railway. Si se reinicia después, puede aparecer `FINANCE_RESET_ALREADY_APPLIED`.
 2. Abre el centro financiero del administrador y las ganancias de un vendedor y un repartidor: verifica $0.00 y ausencia de cortes anteriores.
-3. Retira `RESET_TEST_FINANCES_ONCE` y, si la usaste, `RESET_CONFIRM_LIVE_RECORDS_ARE_TEST` de Railway para evitar autorizaciones accidentales en una base diferente.
+3. Retira `RESET_TEST_FINANCES_ONCE` de Railway para evitar que otra base de datos ejecute el reinicio por accidente.
 4. Confirma que el checkout y webhook de Mercado Pago funcionan en producción. Comprueba el primer pago real contra la acreditación en Mercado Pago, la entrega y los importes del libro financiero.
 
 **Importante:** este paquete no ha sido desplegado en tu Railway ni probado con pagos reales. No cambia la tarifa de comisión ni realiza transferencias, reembolsos o conciliación con bancos; tampoco certifica la configuración de Mercado Pago. No restaures la copia antigua sobre una base que ya tiene ventas reales.

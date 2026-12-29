@@ -56,14 +56,14 @@ try{
  INSERT INTO email_outbox VALUES(1,'pending','order:2:doorstep:customer'),(2,'pending','register:1');
  INSERT INTO push_outbox VALUES(1,'pending','new-delivery:2:driver:3'),(2,'sent','order:1:paid:customer');
  `);
- // Sin autorización, en staging, o si existen registros live, no se altera el dinero.
+ // Sin autorización o en staging no se altera el dinero.
  assert.equal(resetTestFinances(db,dir,{},log).reason,'disabled');
  assert.throws(()=>resetTestFinances(db,dir,{...env,PAYMENTS_MODE:'test'},log),/FINANCE_RESET_BLOCKED/);
+ // Un registro LIVE histórico (incluido un pago propio) se conserva como historial,
+ // pero queda excluido del nuevo libro financiero sin requerir una autorización peligrosa.
  db.exec('INSERT INTO mp_live_orders VALUES(1)');
- assert.throws(()=>resetTestFinances(db,dir,env,log),/FINANCE_RESET_BLOCKED/);
  assert.equal(count('financial_ledger'),3);
- // El titular ya verificó que este fixture live es una prueba.
- const result=resetTestFinances(db,dir,{...env,RESET_CONFIRM_LIVE_RECORDS_ARE_TEST:'true'},log);
+ const result=resetTestFinances(db,dir,env,log);
  assert.equal(result.reset,true);
  assert.equal(result.archived,3);
  for(const [table,n] of Object.entries(result.counts)){
@@ -99,7 +99,7 @@ try{
  assert.equal(count('financial_ledger'),3);
  assert.equal(db.prepare('SELECT test_archived FROM orders WHERE id=4').get().test_archived,0);
  assert.equal(fs.readdirSync(path.join(dir,'private-finance-backups')).length,1);
- console.log('OK: reset autorizado, resguardo, integridad, idempotencia, bloqueo live y preservación de nuevas ventas.');
+ console.log('OK: reset, resguardo, integridad, idempotencia, archivo de pagos históricos y preservación de nuevas ventas.');
 }finally{
  db.close();
  fs.rmSync(dir,{recursive:true,force:true});

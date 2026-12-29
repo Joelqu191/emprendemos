@@ -25,3 +25,9 @@
 - Respaldo privado en el volumen; archivo contable de datos anteriores; pedidos de prueba fuera de los paneles activos.
 - No se eliminan las cuentas ni los productos. El reinicio queda registrado y no se repite.
 - Ver instrucciones y comprobaciones en `INSTRUCCIONES_REINICIO_FINANCIERO.md`.
+
+
+## Corrección de transición a producción
+- Se eliminó el bloqueo de arranque causado por registros históricos en `mp_live_orders`.
+- Todos los pedidos anteriores se archivan y sus movimientos financieros se trasladan a tablas históricas; esto incluye el pago propio de prueba confirmado por el administrador.
+- Se conservan las referencias de pago para auditoría. No se ejecutan reembolsos ni se borran registros remotos de Mercado Pago.

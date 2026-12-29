@@ -16,13 +16,12 @@ export function resetTestFinances(db,dataDir,env=process.env,log=console.log){
   throw new Error('FINANCE_RESET_BLOCKED: requiere PAYMENTS_MODE=production y MERCADOPAGO_TEST_MODE=false.');
  }
  const exists=table=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
- const ensureNoLiveOrders=()=>{
-  if(exists('mp_live_orders') && db.prepare('SELECT 1 FROM mp_live_orders LIMIT 1').get() &&
-     env.RESET_CONFIRM_LIVE_RECORDS_ARE_TEST!=='true'){
-   throw new Error('FINANCE_RESET_BLOCKED: existen registros de Mercado Pago en modo live. Verifica que TODOS sean pruebas antes de autorizar RESET_CONFIRM_LIVE_RECORDS_ARE_TEST=true.');
-  }
- };
- ensureNoLiveOrders();
+ // Los registros LIVE históricos también se excluyen del nuevo saldo.
+ // No se eliminan las referencias ni los comprobantes de pago: se conservan
+ // para auditoría, mientras los pedidos previos se archivan y el libro financiero
+ // se vacía en la misma transacción. Así un pago propio de prueba no genera
+ // comisiones ni ganancias en la etapa comercial.
+
 
  // Respaldo local de SQLite en el volumen privado, no en GitHub ni en public/.
  // VACUUM INTO incluye cambios confirmados del WAL y genera una copia consistente.
@@ -35,7 +34,6 @@ export function resetTestFinances(db,dataDir,env=process.env,log=console.log){
  const run=db.transaction(()=>{
   // Idempotencia aun si dos procesos intentan iniciar con el mismo volumen.
   if(db.prepare('SELECT 1 FROM app_migrations WHERE key=?').get(RESET_KEY))return {reset:false,reason:'already_applied'};
-  ensureNoLiveOrders();
   const tables=['financial_cut_items','financial_cuts','financial_ledger','settlements'];
   const counts={};
   for(const table of tables){
