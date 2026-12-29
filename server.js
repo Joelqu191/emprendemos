@@ -738,24 +738,46 @@ const savedHome=String(req.user.home_address||'').trim();const address=delivery_
  let seller=null,sum=0;const lines=[];for(const i of items){const id=Number(i.id),q=Number(i.qty);if(!Number.isSafeInteger(id)||!Number.isSafeInteger(q)||q<1||q>20)return fail(res,400,'Cantidad no válida.');const p=db.prepare(`SELECT p.*,u.access_status FROM products p JOIN users u ON p.seller_id=u.id WHERE p.id=? AND p.available=1`).get(id);if(!p||p.access_status!=='active')return fail(res,409,'Un producto ya no está disponible.');if(seller!==null&&seller!==p.seller_id)return fail(res,400,'Cada pedido debe ser de un solo negocio.');seller=p.seller_id;sum+=p.price_cents*q;lines.push({p,q});}
  if(sum<=0)return fail(res,400,'El subtotal del pedido no es válido.');if(sum>100000000)return fail(res,400,'Pedido demasiado grande.');const DELIVERY_FEE_CENTS=2500;const create=db.transaction(()=>{const o=db.prepare('INSERT INTO orders(customer_id,seller_id,address,notes,delivery_details,delivery_reference,delivery_colony,contact_phone,whatsapp_phone,subtotal_cents,delivery_fee_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(req.user.id,seller,short(address,250),short(notes,300),short(delivery_details,300),short(delivery_reference,300),deliveryColony,contactPhone,whatsappPhone,sum,DELIVERY_FEE_CENTS);for(const {p,q} of lines)db.prepare('INSERT INTO order_items(order_id,product_id,name,qty,unit_price_cents,preparation_minutes) VALUES(?,?,?,?,?,?)').run(o.lastInsertRowid,p.id,p.name,q,p.price_cents,p.preparation_minutes||20);return o.lastInsertRowid;});const id=create();orderNotice(id,'pending_payment');res.status(201).json({order:orderFull(id)});
 });
+// Elimina un pedido pendiente y sus registros auxiliares en ambos entornos de Mercado Pago.
+// Nunca permite borrar pedidos pagados ni movimientos que ya formen parte de un corte.
+function removeUnpaidOrder(id, customerId=null){
+ const remove=db.transaction(()=>{
+  const order=customerId===null
+   ? db.prepare('SELECT id,status FROM orders WHERE id=?').get(id)
+   : db.prepare('SELECT id,status FROM orders WHERE id=? AND customer_id=?').get(id,customerId);
+  if(!order)throw Object.assign(new Error('Pedido no encontrado.'),{code:'ORDER_NOT_FOUND'});
+  if(order.status!=='pending_payment')throw Object.assign(new Error('Solo puedes eliminar pedidos que todavía no han sido pagados.'),{code:'ORDER_NOT_PENDING'});
+  if(db.prepare("SELECT 1 FROM payment_records WHERE order_id=? AND status='paid'").get(id))
+   throw Object.assign(new Error('Este pedido ya tiene un pago registrado y no puede eliminarse.'),{code:'ORDER_PAID'});
+  // No borrar una orden de Mercado Pago que ya tenga enlace remoto: el enlace podría seguir cobrando.
+  if(db.prepare('SELECT 1 FROM mp_live_orders WHERE order_id=? AND mp_order_id IS NOT NULL').get(id))
+   throw Object.assign(new Error('Este pedido ya tiene un enlace de pago activo de Mercado Pago. Primero debe cancelarse la orden en Mercado Pago; por seguridad no se elimina todavía.'),{code:'ORDER_HAS_MP_LINK'});
+  // Si un registro financiero ya fue incluido en un corte, se conserva por integridad contable.
+  if(db.prepare('SELECT 1 FROM financial_cut_items fci JOIN financial_ledger fl ON fl.id=fci.ledger_id WHERE fl.order_id=? LIMIT 1').get(id))
+   throw Object.assign(new Error('El pedido tiene movimientos incluidos en un corte y requiere revisión administrativa.'),{code:'ORDER_IN_CUT'});
+  db.prepare('DELETE FROM mp_test_orders WHERE order_id=?').run(id);
+  db.prepare('DELETE FROM mp_live_orders WHERE order_id=?').run(id);
+  db.prepare('DELETE FROM payment_records WHERE order_id=?').run(id);
+  db.prepare('DELETE FROM financial_ledger WHERE order_id=?').run(id);
+  db.prepare('DELETE FROM order_items WHERE order_id=?').run(id);
+  const result=customerId===null
+   ? db.prepare("DELETE FROM orders WHERE id=? AND status='pending_payment'").run(id)
+   : db.prepare("DELETE FROM orders WHERE id=? AND customer_id=? AND status='pending_payment'").run(id,customerId);
+  if(!result.changes)throw Object.assign(new Error('El pedido cambió de estado y ya no se puede eliminar.'),{code:'ORDER_CHANGED'});
+ });
+ remove();
+}
 APP.delete('/api/orders/:id',auth,only('customer'),active,(req,res)=>{
  const id=Number(req.params.id);
  if(!Number.isSafeInteger(id)||id<1)return fail(res,400,'Pedido no válido.');
- const order=db.prepare('SELECT id,status FROM orders WHERE id=? AND customer_id=?').get(id,req.user.id);
- if(!order)return fail(res,404,'Pedido no encontrado.');
- if(order.status!=='pending_payment')return fail(res,409,'Solo puedes eliminar pedidos que todavía no han sido pagados.');
- const paid=db.prepare("SELECT 1 FROM payment_records WHERE order_id=? AND status='paid'").get(id);
- if(paid)return fail(res,409,'Este pedido ya tiene un pago registrado y no puede eliminarse.');
- const remove=db.transaction(()=>{
-  // Elimina primero los registros dependientes del pedido para respetar las claves foráneas.
-  db.prepare('DELETE FROM mp_test_orders WHERE order_id=?').run(id);
-  db.prepare('DELETE FROM payment_records WHERE order_id=?').run(id);
-  db.prepare('DELETE FROM order_items WHERE order_id=?').run(id);
-  const result=db.prepare("DELETE FROM orders WHERE id=? AND customer_id=? AND status='pending_payment'").run(id,req.user.id);
-  if(!result.changes)throw new Error('El pedido cambió de estado y ya no se puede eliminar.');
- });
- try{remove();res.json({ok:true,message:'Pedido eliminado.'});}
- catch(e){if(e.message.includes('cambió de estado'))return fail(res,409,e.message);throw e;}
+ try{removeUnpaidOrder(id,req.user.id);res.json({ok:true,message:'Pedido eliminado.'});}
+ catch(e){
+  if(['ORDER_NOT_FOUND','ORDER_NOT_PENDING','ORDER_PAID','ORDER_HAS_MP_LINK','ORDER_IN_CUT','ORDER_CHANGED'].includes(e.code)){
+   const status=e.code==='ORDER_NOT_FOUND'?404:(e.code==='ORDER_NOT_PENDING'||e.code==='ORDER_PAID'||e.code==='ORDER_IN_CUT'||e.code==='ORDER_CHANGED'?409:400);
+   return fail(res,status,e.message);
+  }
+  throw e;
+ }
 });
 APP.post('/api/orders/:id/demo-pay',auth,only('customer'),active,(req,res)=>{if(!demo()||mpEnabled())return fail(res,403,'Pago simulado deshabilitado cuando Mercado Pago de prueba está activo.');const o=db.prepare('SELECT * FROM orders WHERE id=? AND customer_id=?').get(req.params.id,req.user.id);if(!o||o.status!=='pending_payment')return fail(res,409,'Pedido no disponible para pagar.');changeStatus(o.id,'paid');orderNotice(o.id,'paid');res.json({order:orderFull(o.id),note:'Pago simulado: no se efectuó cargo.'});});
 APP.get('/api/orders',auth,(req,res)=>{let q,params=[];if(req.user.role==='customer'){q='SELECT id FROM orders WHERE test_archived=0 AND customer_id=? ORDER BY id DESC';params=[req.user.id];}else if(req.user.role==='seller'){q='SELECT id FROM orders WHERE test_archived=0 AND seller_id=? ORDER BY id DESC';params=[req.user.id];}else if(req.user.role==='driver'){q="SELECT id FROM orders WHERE test_archived=0 AND (driver_id=? OR (driver_id IS NULL AND status='ready')) ORDER BY id DESC";params=[req.user.id];}else {q='SELECT id FROM orders WHERE test_archived=0 ORDER BY id DESC';}res.json({orders:db.prepare(q).all(...params).map(x=>{const o=orderFull(x.id);if(req.user.role==='driver'&&!o.driver_id){o.address='Dirección visible después de aceptar el pedido';o.customer_name='Cliente';o.notes='';o.delivery_details='';o.delivery_reference='';o.contact_phone='';}return o;})});});
@@ -929,17 +951,15 @@ APP.patch('/api/operator/orders/:id/status',auth,only('operator'),(req,res)=>{
 });
 APP.delete('/api/operator/orders/:id',auth,only('operator'),(req,res)=>{
  const id=Number(req.params.id);
- const order=db.prepare('SELECT id,status FROM orders WHERE id=?').get(id);
- if(!order)return fail(res,404,'Pedido no encontrado.');
- if(order.status!=='pending_payment')return fail(res,409,'Por seguridad, solo se pueden eliminar pedidos pendientes de pago. Los pedidos pagados deben conservar su historial.');
- if(db.prepare("SELECT 1 FROM payment_records WHERE order_id=? AND status='paid'").get(id))return fail(res,409,'El pedido tiene un pago registrado y no puede eliminarse.');
- const remove=db.transaction(()=>{
-  db.prepare('DELETE FROM mp_test_orders WHERE order_id=?').run(id);
-  db.prepare('DELETE FROM payment_records WHERE order_id=?').run(id);
-  db.prepare('DELETE FROM order_items WHERE order_id=?').run(id);
-  db.prepare('DELETE FROM orders WHERE id=? AND status=?').run(id,'pending_payment');
- });
- remove();res.json({ok:true});
+ if(!Number.isSafeInteger(id)||id<1)return fail(res,400,'Pedido no válido.');
+ try{removeUnpaidOrder(id);res.json({ok:true});}
+ catch(e){
+  if(['ORDER_NOT_FOUND','ORDER_NOT_PENDING','ORDER_PAID','ORDER_HAS_MP_LINK','ORDER_IN_CUT','ORDER_CHANGED'].includes(e.code)){
+   const status=e.code==='ORDER_NOT_FOUND'?404:409;
+   return fail(res,status,e.message);
+  }
+  throw e;
+ }
 });
 APP.get('/api/operator/overview',auth,only('operator'),(req,res)=>res.json({
   accounts:db.prepare("SELECT id,name,email,role,access_status,phone,home_address,created_at FROM users WHERE role IN ('customer','seller','driver') AND deleted_at IS NULL ORDER BY id DESC").all().map(a=>({...a,verification:a.role==='driver'?verification(a.id):null,vehicle:a.role==='driver'?vehicle(a.id):null})),
