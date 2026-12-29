@@ -1,3 +1,7 @@
+## Corrección: eliminación de pedidos pendientes y cancelados
+- Cliente y administrador pueden eliminar pedidos con estado `pending_payment` o `cancelled`.
+- Se mantiene el bloqueo de eliminación cuando existe un pago registrado como `paid`.
+
 # Cambios de esta entrega
 
 - Módulo financiero inicial con libro de movimientos SQLite.
@@ -25,9 +29,3 @@
 - Respaldo privado en el volumen; archivo contable de datos anteriores; pedidos de prueba fuera de los paneles activos.
 - No se eliminan las cuentas ni los productos. El reinicio queda registrado y no se repite.
 - Ver instrucciones y comprobaciones en `INSTRUCCIONES_REINICIO_FINANCIERO.md`.
-
-
-## Corrección de transición a producción
-- Se eliminó el bloqueo de arranque causado por registros históricos en `mp_live_orders`.
-- Todos los pedidos anteriores se archivan y sus movimientos financieros se trasladan a tablas históricas; esto incluye el pago propio de prueba confirmado por el administrador.
-- Se conservan las referencias de pago para auditoría. No se ejecutan reembolsos ni se borran registros remotos de Mercado Pago.
