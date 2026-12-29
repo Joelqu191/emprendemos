@@ -829,6 +829,56 @@ APP.get('/api/my-finances',auth,only('seller','driver'),active,(req,res)=>{
   WHERE l.user_id=? ORDER BY l.id DESC LIMIT 50`).all(req.user.id);
  res.setHeader('Cache-Control','private, no-store');res.json({finance:rows,history,commission_cents:1500,commission_per_unit_cents:1500});
 });
+
+APP.get('/api/operator/launch-cleanup/preview',auth,only('operator'),(req,res)=>{
+ const counts={
+  customers:db.prepare("SELECT COUNT(*) n FROM users WHERE role='customer'").get().n,
+  drivers:db.prepare("SELECT COUNT(*) n FROM users WHERE role='driver'").get().n,
+  orders:db.prepare("SELECT COUNT(*) n FROM orders WHERE customer_id IN (SELECT id FROM users WHERE role='customer') OR driver_id IN (SELECT id FROM users WHERE role='driver')").get().n,
+  products:db.prepare("SELECT COUNT(*) n FROM products").get().n,
+  sellers:db.prepare("SELECT COUNT(*) n FROM users WHERE role='seller'").get().n,
+  operators:db.prepare("SELECT COUNT(*) n FROM users WHERE role='operator'").get().n
+ };
+ res.setHeader('Cache-Control','private, no-store');res.json({counts});
+});
+APP.post('/api/operator/launch-cleanup/execute',auth,only('operator'),authLimit,(req,res)=>{
+ const {confirmation,operator_password}=req.body||{};
+ if(confirmation!=='BORRAR REGISTROS DE PRUEBA')return fail(res,400,'La frase de confirmación no coincide.');
+ if(typeof operator_password!=='string'||!bcrypt.compareSync(operator_password,req.user.password_hash))return fail(res,403,'Contraseña del administrador incorrecta.');
+ try{
+  const result=db.transaction(()=>{
+   const orderIds=db.prepare("SELECT id FROM orders WHERE customer_id IN (SELECT id FROM users WHERE role='customer') OR driver_id IN (SELECT id FROM users WHERE role='driver')").all().map(x=>x.id);
+   const placeholders=orderIds.length?'('+orderIds.map(()=>'?').join(',')+')':'(NULL)';
+   if(orderIds.length){
+    db.prepare(`DELETE FROM financial_cut_items WHERE ledger_id IN (SELECT id FROM financial_ledger WHERE order_id IN ${placeholders})`).run(...orderIds);
+    db.prepare(`DELETE FROM financial_ledger WHERE order_id IN ${placeholders}`).run(...orderIds);
+    db.prepare(`DELETE FROM payment_records WHERE order_id IN ${placeholders}`).run(...orderIds);
+    db.prepare(`DELETE FROM settlements WHERE order_id IN ${placeholders}`).run(...orderIds);
+    db.prepare(`DELETE FROM incidents WHERE order_id IN ${placeholders}`).run(...orderIds);
+    db.prepare(`DELETE FROM ratings WHERE order_id IN ${placeholders}`).run(...orderIds);
+    db.prepare(`DELETE FROM order_items WHERE order_id IN ${placeholders}`).run(...orderIds);
+    db.prepare(`DELETE FROM orders WHERE id IN ${placeholders}`).run(...orderIds);
+   }
+   db.prepare("DELETE FROM customer_account_events WHERE customer_id IN (SELECT id FROM users WHERE role='customer')").run();
+   db.prepare("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE role IN ('customer','driver'))").run();
+   db.prepare("DELETE FROM push_subscriptions WHERE user_id IN (SELECT id FROM users WHERE role IN ('customer','driver'))").run();
+   db.prepare("DELETE FROM email_outbox WHERE user_id IN (SELECT id FROM users WHERE role IN ('customer','driver'))").run();
+   db.prepare("DELETE FROM driver_verifications WHERE driver_id IN (SELECT id FROM users WHERE role='driver')").run();
+   db.prepare("DELETE FROM driver_vehicles WHERE driver_id IN (SELECT id FROM users WHERE role='driver')").run();
+   db.prepare("DELETE FROM registration_authorizations WHERE role='driver' AND consumed_at IS NOT NULL").run();
+   db.prepare("DELETE FROM users WHERE role IN ('customer','driver')").run();
+   return {customers_deleted:db.prepare("SELECT changes() n").get().n,orders_deleted:orderIds.length};
+  })();
+  const remaining={
+   customers:db.prepare("SELECT COUNT(*) n FROM users WHERE role='customer'").get().n,
+   drivers:db.prepare("SELECT COUNT(*) n FROM users WHERE role='driver'").get().n,
+   sellers:db.prepare("SELECT COUNT(*) n FROM users WHERE role='seller'").get().n,
+   operators:db.prepare("SELECT COUNT(*) n FROM users WHERE role='operator'").get().n,
+   products:db.prepare("SELECT COUNT(*) n FROM products").get().n
+  };
+  res.setHeader('Cache-Control','private, no-store');res.json({ok:true,orders_deleted:result.orders_deleted,remaining});
+ }catch(err){console.error('LAUNCH_CLEANUP_FAILED',err);return fail(res,500,'La limpieza fue cancelada; no se confirmó ningún cambio. Revisa los registros del servidor.');}
+});
 APP.get('/api/operator/registration-authorizations',auth,only('operator'),(req,res)=>{
  const authorizations=db.prepare(`SELECT a.*,u.name AS registered_name FROM registration_authorizations a LEFT JOIN users u ON u.id=a.consumed_user_id ORDER BY a.id DESC LIMIT 300`).all();
  res.setHeader('Cache-Control','private, no-store');res.json({authorizations});
