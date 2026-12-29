@@ -152,3 +152,10 @@ body{padding-top:0 !important}
 .payout-details-panel{border:1px solid var(--line,#e5e7eb)}
 #payoutDetailsForm{display:grid;gap:12px}
 #payoutDetailsForm input,#payoutDetailsForm select{max-width:100%}
+
+/* Avisos permanentes por tipo de usuario */
+.role-notice{display:flex;flex-direction:column;gap:5px;padding:13px 16px;margin:0 0 14px;border-radius:12px;border:1px solid var(--line,#d8ded8);font-size:14px;line-height:1.45}
+.role-notice b{font-size:14px}
+.role-notice-info{background:#eef6ff;border-color:#bfdbfe;color:#1e3a5f}
+.role-notice-warning{background:#fff8e8;border-color:#f4d28b;color:#694b13}
+.role-notice-safety{background:#eef8f0;border-color:#b8dfc1;color:#205333}
