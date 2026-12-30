@@ -281,6 +281,7 @@ function adminOrdersPanel(orders){
  return `<div class="panel"><h3>📦 Pedidos por cliente (${groups.size} clientes · ${orders.length} pedidos)</h3><p class="muted small-text">${pending} pedidos pendientes de pago. Abre cada cliente para consultar y administrar sus pedidos.</p><div class="list">${grouped.map(g=>`<details class="admin-section-dropdown"><summary><b>👤 ${esc(g.name)} (${g.orders.length} pedidos)</b><span class="muted small-text">${g.orders.filter(o=>o.status==='pending_payment').length} pendientes</span></summary><div class="admin-order-expanded">${g.orders.map(renderOrder).join('')}</div></details>`).join('')||'<p class="muted">Todavía no hay pedidos.</p>'}</div></div>`;
 }
 function operatorPanel(data,finance){
+ const admin_support_panel = `<div class="panel support-admin-panel"><h3>💬 Configuración de soporte por WhatsApp</h3><p class="muted small-text">Este número se utilizará en los paneles de clientes, vendedores y repartidores. Incluye el código de país, sin espacios.</p><form id="supportWhatsappForm" class="support-admin-form"><label class="field"><span>Número de WhatsApp de soporte</span><input name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="24" placeholder="Ej. 521XXXXXXXXXX" value="${esc(config?.supportPhone||'')}"></label><button class="pill primary" type="submit">Guardar número de soporte</button></form></div>`;
  const business=data.accounts.filter(a=>a.role!=='customer');
  const customers=data.accounts.filter(a=>a.role==='customer');
  const cutCards=(finance.cuts||[]).map(c=>{
