@@ -159,3 +159,15 @@ body{padding-top:0 !important}
 .role-notice-info{background:#eef6ff;border-color:#bfdbfe;color:#1e3a5f}
 .role-notice-warning{background:#fff8e8;border-color:#f4d28b;color:#694b13}
 .role-notice-safety{background:#eef8f0;border-color:#b8dfc1;color:#205333}
+
+
+/* Soporte WhatsApp: flujo normal, no cubre controles ni opciones. */
+.support-contact-panel{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:18px 0 8px;padding:14px 16px;border:1px solid var(--line,#dfe5df);border-radius:16px;background:var(--panel,#fff);position:relative;z-index:0}
+.support-contact-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
+.support-contact-copy b{font-size:.98rem}
+.support-contact-copy span,.support-contact-unavailable{font-size:.86rem;color:var(--muted,#667085)}
+.support-contact-button{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:10px 14px;border-radius:999px;background:#168b50;color:#fff;font-weight:700;text-decoration:none;white-space:nowrap}
+.support-contact-button:hover{background:#117342;color:#fff}
+.support-admin-form{display:flex;align-items:end;gap:12px;flex-wrap:wrap}
+.support-admin-form .field{flex:1 1 240px;margin:0}
+@media(max-width:560px){.support-contact-panel{align-items:stretch}.support-contact-button{width:100%;box-sizing:border-box}.support-admin-form{align-items:stretch}.support-admin-form button{width:100%}}

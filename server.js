@@ -25,6 +25,7 @@ function decryptPayoutDetails(value){if(!value)return null;try{const x=JSON.pars
 
 const db=new Database(path.join(DATA,'emprendemos.sqlite')); db.pragma('journal_mode=WAL'); db.pragma('foreign_keys=ON');
 db.exec(`
+CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('customer','seller','driver','operator')), access_status TEXT NOT NULL DEFAULT 'active', business_name TEXT, business_address TEXT, phone TEXT, hours TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY,seller_id INTEGER NOT NULL REFERENCES users(id),name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', price_cents INTEGER NOT NULL CHECK(price_cents>0),category TEXT NOT NULL DEFAULT 'Comida',photo_url TEXT NOT NULL DEFAULT '',available INTEGER NOT NULL DEFAULT 1,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -167,7 +168,8 @@ const roles=['customer','seller','driver'];
 const price=(x)=>Number.isSafeInteger(x)&&x>0&&x<=10000000;
 const tokenHash=x=>crypto.createHash('sha256').update(x).digest('hex');
 const demo=()=>process.env.PAYMENTS_MODE!=='production';
-const settings=()=>({demo:demo(),sellerFee:process.env.SELLER_ACCESS_FEE_CENTS?Number(process.env.SELLER_ACCESS_FEE_CENTS):null,driverFee:process.env.DRIVER_ACCESS_FEE_CENTS?Number(process.env.DRIVER_ACCESS_FEE_CENTS):null,deliveryPay:process.env.DELIVERY_PAY_CENTS!==undefined?Number(process.env.DELIVERY_PAY_CENTS):2500});
+const supportPhone=()=>db.prepare("SELECT value FROM app_settings WHERE key='support_whatsapp'").get()?.value||'';
+const settings=()=>({supportPhone:supportPhone(),demo:demo(),sellerFee:process.env.SELLER_ACCESS_FEE_CENTS?Number(process.env.SELLER_ACCESS_FEE_CENTS):null,driverFee:process.env.DRIVER_ACCESS_FEE_CENTS?Number(process.env.DRIVER_ACCESS_FEE_CENTS):null,deliveryPay:process.env.DELIVERY_PAY_CENTS!==undefined?Number(process.env.DELIVERY_PAY_CENTS):2500});
 
 // Repara liquidaciones de entregas ya completadas cuando DELIVERY_PAY_CENTS
 // se configura después de la entrega. Idempotente: no duplica movimientos.
@@ -685,6 +687,13 @@ APP.post('/api/mercadopago/webhook',async(req,res)=>{
  catch(e){console.error('Webhook Mercado Pago: falla conciliación',e.message);return res.sendStatus(503);}
 });
 APP.get('/api/config',(req,res)=>res.json({...settings(),mercadopagoTest:mpEnabled()&&mpIsTest(),mercadopagoLive:mpEnabled()&&!mpIsTest(),mercadopagoEnabled:mpEnabled(),mercadopagoMode:mpMode()}));
+APP.post('/api/operator/support-whatsapp',auth,only('operator'),(req,res)=>{
+ const raw=String(req.body?.phone||'').trim();
+ const digits=raw.replace(/\\D/g,'');
+ if(raw && (digits.length<10||digits.length>15))return fail(res,400,'Ingresa un número de WhatsApp con código de país, entre 10 y 15 dígitos.');
+ db.prepare("INSERT INTO app_settings(key,value) VALUES('support_whatsapp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP").run(digits);
+ res.json({ok:true,phone:digits});
+});
 
 APP.post('/api/register',authLimit,(req,res)=>{
  const {name,email,password,role,business_name,business_address,phone,hours,home_address}=req.body||{};
