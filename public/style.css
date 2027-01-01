@@ -171,3 +171,26 @@ body{padding-top:0 !important}
 .support-admin-form{display:flex;align-items:end;gap:12px;flex-wrap:wrap}
 .support-admin-form .field{flex:1 1 240px;margin:0}
 @media(max-width:560px){.support-contact-panel{align-items:stretch}.support-contact-button{width:100%;box-sizing:border-box}.support-admin-form{align-items:stretch}.support-admin-form button{width:100%}}
+
+/* Indicadores de jornada dentro del flujo normal de los paneles. */
+.jornada-panel{margin-bottom:16px}
+.jornada-worker,.jornada-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.jornada-worker>div,.jornada-row>div{min-width:0;overflow-wrap:anywhere}
+.jornada-badge{display:inline-flex;align-items:center;gap:6px;border-radius:99px;padding:6px 10px;font-weight:800;font-size:13px;max-width:100%;line-height:1.25}
+.jornada-on{background:#e3f5e6;color:#176332;border:1px solid #aedab7}
+.jornada-off{background:#fbe7e7;color:#992e2e;border:1px solid #edbaba}
+.pill.jornada-toggle{white-space:normal;text-align:center;color:white;border:1px solid transparent}
+.pill.jornada-toggle.start{background:#187443}.pill.jornada-toggle.stop{background:#a53535}
+.jornada-driver-count{padding:12px;margin:12px 0;background:#edf7ee;border:1px solid #c0dec6;border-radius:12px;color:#176332;font-weight:700}
+.jornada-driver-count strong{font-size:24px;margin-right:4px}
+.jornada-hours{border-top:1px solid #e7e0d7;padding-top:14px;margin-top:16px}
+.jornada-hours h4{margin:0 0 6px}.jornada-time-grid{display:grid;grid-template-columns:1fr 1fr auto;gap:12px;align-items:end}
+.jornada-time-grid .field{margin:0}.jornada-time-grid input{min-width:0;width:100%}
+.jornada-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:8px 0 18px}
+.jornada-stats>div{border:1px solid #e9e1d7;border-radius:12px;padding:12px;display:grid;gap:4px;background:#fffcf6}
+.jornada-stats span{font-size:13px;line-height:1.35}
+.jornada-number{font-size:28px}.jornada-number.on{color:#176332}.jornada-number.off{color:#992e2e}
+.jornada-list{margin:0 0 16px}.jornada-row{padding:12px 0;border-bottom:1px solid #e9e1d7}
+.catalog-jornada{margin:5px 0}.catalog-jornada .jornada-badge{font-size:11px}
+.product-foot button:disabled{white-space:normal;box-shadow:none}
+@media(max-width:650px){.jornada-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.jornada-time-grid{grid-template-columns:1fr 1fr}.jornada-time-grid button{grid-column:1/-1}.jornada-toggle{width:100%}}

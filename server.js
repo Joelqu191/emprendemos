@@ -11,6 +11,7 @@ import webpush from 'web-push';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {resetTestFinances,nextFinancialId} from './reset-test-finances.js';
+import {createAvailability} from './availability.js';
 
 const ROOT=path.dirname(fileURLToPath(import.meta.url));
 const DATA=process.env.DATA_DIR||process.env.RAILWAY_VOLUME_MOUNT_PATH||path.join(ROOT,'data'); fs.mkdirSync(DATA,{recursive:true});
@@ -155,6 +156,9 @@ if(!orderColumns.some(c=>c.name==='delivery_colony'))db.exec("ALTER TABLE orders
 // Transición a producción: la marca identifica pedidos de prueba sin eliminar su historial.
 if(!orderColumns.some(c=>c.name==='test_archived'))db.exec("ALTER TABLE orders ADD COLUMN test_archived INTEGER NOT NULL DEFAULT 0");
 resetTestFinances(db,DATA);
+const availability=createAvailability(db);
+availability.sync();
+const shiftWorker=setInterval(()=>{try{availability.sync();}catch(e){console.error('JORNADA_SYNC',e.message);}},30000);shiftWorker.unref();
 
 const APP=express(); APP.set('trust proxy',1); APP.disable('x-powered-by'); APP.use(helmet({contentSecurityPolicy:{directives:{defaultSrc:["'self'"],scriptSrc:["'self'",'https://unpkg.com'],styleSrc:["'self'",'https://unpkg.com',"'unsafe-inline'"],imgSrc:["'self'",'https:','data:'],connectSrc:["'self'",'https://*.tile.openstreetmap.org']}}})); APP.use(express.json({limit:'50kb'})); APP.use(cookieParser()); APP.use(express.static(path.join(ROOT,'public')));
 APP.use('/product-images',express.static(UPLOADS,{index:false,fallthrough:false,immutable:true,maxAge:'30d',setHeaders(res){res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Security-Policy',"default-src 'none'; sandbox");}}));
@@ -209,6 +213,20 @@ function session(res,id){const t=crypto.randomBytes(32).toString('base64url');db
 function auth(req,res,next){const t=req.cookies.emprendemos_session;if(!t||typeof t!=='string')return fail(res,401,'Inicia sesión.');const u=db.prepare('SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token_hash=? AND s.expires_at>?').get(tokenHash(t),Date.now());if(!u)return fail(res,401,'Tu sesión terminó.');const now=Date.now();const hash=tokenHash(t);const row=db.prepare('SELECT expires_at FROM sessions WHERE token_hash=?').get(hash);if(row.expires_at-now<29*86400000){db.prepare('UPDATE sessions SET expires_at=? WHERE token_hash=?').run(now+30*86400000,hash);res.cookie('emprendemos_session',t,{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',path:'/',maxAge:30*86400000});}req.user=u;next();}
 const only=(...allowed)=>(req,res,next)=>allowed.includes(req.user.role)?next():fail(res,403,'No tienes permisos para realizar esta acción.');
 const active=(req,res,next)=>(req.user.role==='operator'||req.user.access_status==='active')?next():fail(res,403,'Tu cuenta está suspendida o no está habilitada. Contacta a soporte.');
+// Cada trabajador modifica únicamente su propia jornada. El administrador consulta todas.
+APP.get('/api/jornada/catalogo',(req,res)=>res.json({sellers:availability.catalog()}));
+APP.get('/api/jornada',auth,only('seller','driver','operator'),(req,res)=>res.json(availability.snapshot(req.user)));
+APP.post('/api/jornada/horario',auth,only('seller'),active,(req,res)=>{
+ const result=availability.setHours(req.user.id,req.body?.opens_at,req.body?.closes_at);
+ if(result.error)return fail(res,result.status,result.error);
+ res.json(availability.snapshot(req.user));
+});
+APP.post('/api/jornada/estado',auth,only('seller','driver'),(req,res)=>{
+ const result=availability.setActive(req.user.id,req.body?.active);
+ if(result.error)return fail(res,result.status,result.error);
+ res.json(availability.snapshot(req.user));
+});
+
 const changeStatus=(id,status)=>db.prepare('UPDATE orders SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(status,id);
 // Elimina únicamente pedidos sin pago real. Conserva el rastro financiero y
 // evita romper claves foráneas de liquidaciones/cortes.
@@ -391,6 +409,7 @@ function orderNotice(id,status){
 // Avisos para nuevas entregas. Sin exponer domicilio ni datos del cliente.
 // Clave unica por pedido/repartidor: no genera avisos duplicados al reintentar.
 function notifyAvailableDrivers(orderId){
+ availability.sync();
  const order=db.prepare(`SELECT o.id,o.delivery_colony,s.business_name
   FROM orders o JOIN users s ON s.id=o.seller_id
   WHERE o.id=? AND o.status='ready' AND o.driver_id IS NULL`).get(orderId);
@@ -398,6 +417,7 @@ function notifyAvailableDrivers(orderId){
  const drivers=db.prepare(`SELECT u.id FROM users u
   JOIN driver_verifications v ON v.driver_id=u.id
   JOIN driver_vehicles m ON m.driver_id=u.id
+  JOIN work_shifts j ON j.user_id=u.id AND j.ended_at IS NULL
   WHERE u.role='driver' AND u.access_status='active'
    AND v.status='approved' AND v.photo_file IS NOT NULL AND v.document_file IS NOT NULL`).all();
  for(const driver of drivers){
@@ -450,7 +470,7 @@ APP.post('/api/driver/vehicle',auth,only('driver'),(req,res)=>{
  const fn=db.transaction(()=>{
   saveVehicle(req.user.id,v);
   if(changed&&old){db.prepare("UPDATE driver_verifications SET status='pending',note='Datos de motocicleta actualizados; requiere nueva revisión.',updated_at=CURRENT_TIMESTAMP WHERE driver_id=?").run(req.user.id);queueEmail(req.user.id,'vehicle:'+req.user.id+':'+Date.now(),'Emprendemos · Motocicleta actualizada',notice('Se actualizaron los datos de tu motocicleta. Tu verificación puede requerir una nueva revisión.'));}
- });fn();res.json({ok:true,vehicle:v,review_required:changed&&!!old});
+ });fn();availability.sync();res.json({ok:true,vehicle:v,review_required:changed&&!!old});
 });
 // Registro de fotografía de rostro y documento (ambos privados). Solicitud pendiente hasta revisión humana.
 APP.post('/api/driver/identity',auth,only('driver'),(req,res,next)=>{
@@ -474,6 +494,7 @@ APP.post('/api/driver/identity',auth,only('driver'),(req,res,next)=>{
  db.prepare(`INSERT INTO driver_verifications(driver_id,photo_file,document_file,status,note,reviewed_at,reviewed_by,updated_at)
  VALUES(?,?,?,'pending','',NULL,NULL,CURRENT_TIMESTAMP)
  ON CONFLICT(driver_id) DO UPDATE SET photo_file=excluded.photo_file,document_file=excluded.document_file,status='pending',note='',reviewed_at=NULL,reviewed_by=NULL,updated_at=CURRENT_TIMESTAMP`).run(req.user.id,fp,dp);
+ availability.sync();
  for(const f of [old?.photo_file,old?.document_file])if(f)fs.rmSync(path.join(ID_DIR,f),{force:true});
  queueEmail(req.user.id,'identity-request:'+req.user.id+':'+Date.now(),'Emprendemos · Verificación recibida',notice('Recibimos tu solicitud de revisión de identidad. Te avisaremos cuando se revise.'));notifyOperator('identity-request:'+req.user.id+':'+Date.now(),'Emprendemos · Identidad pendiente',notice('Hay una solicitud nueva de verificación de repartidor que necesita revisión.'));res.json({verification:verification(req.user.id),note:'Solicitud recibida; un operador debe revisarla.'});
 });
@@ -540,6 +561,7 @@ APP.patch('/api/operator/driver/:id/profile',auth,only('operator'),(req,res)=>{
   console.error('ADMIN_DRIVER_PROFILE_UPDATE_FAILED',err);
   return fail(res,500,'No se pudieron guardar los cambios. Revisa los datos e inténtalo nuevamente.');
  }
+ availability.sync();
  const saved=db.prepare('SELECT id,name,email,phone FROM users WHERE id=? AND role=?').get(id,'driver');
  const savedVehicle=vehicle(id);
  if(!saved||!savedVehicle||saved.name!==name||saved.email!==email||saved.phone!==phone||['brand','model','color','plate'].some(k=>savedVehicle[k]!==v[k])){
@@ -554,6 +576,7 @@ APP.post('/api/operator/driver-review/:id',auth,only('operator'),(req,res)=>{
  if(!v?.photo_file||!v?.document_file)return fail(res,409,'Faltan imágenes para revisar.');
  if(status==='approved'&&!vehicle(Number(req.params.id)))return fail(res,409,'El repartidor debe completar los datos de motocicleta antes de su aprobación.');
  db.prepare('UPDATE driver_verifications SET status=?,note=?,reviewed_at=CURRENT_TIMESTAMP,reviewed_by=?,updated_at=CURRENT_TIMESTAMP WHERE driver_id=?').run(status,note,req.user.id,req.params.id);
+ availability.sync();
  queueEmail(Number(req.params.id),'driver-review:'+req.params.id+':'+status+':'+Date.now(),'Emprendemos · Estado de verificación',notice(`Tu solicitud de identidad cambió a: ${status}. Revisa tu cuenta para más detalles.`));res.json({ok:true});
 });
 // MERCADO PAGO: Checkout Pro + Orders API.
@@ -630,6 +653,9 @@ APP.post('/api/orders/:id/mercadopago',auth,only('customer'),active,async(req,re
  if(!Number.isSafeInteger(id)||id<1)return fail(res,400,'Pedido inválido.');
  const o=db.prepare("SELECT o.*,u.email FROM orders o JOIN users u ON u.id=o.customer_id WHERE o.id=? AND o.customer_id=?").get(id,req.user.id);
  if(!o||o.status!=='pending_payment')return fail(res,409,'Este pedido no está pendiente de pago.');
+ // No se crean nuevos enlaces fuera de jornada. Enlaces ya emitidos y conciliaciones se conservan.
+ const previousCheckout=mpRecord(id);
+ if(!(previousCheckout?.checkout_url&&previousCheckout?.mp_order_id)&&!availability.isActive(o.seller_id))return fail(res,409,'El negocio no está recibiendo pedidos. Podrás pagar cuando vuelva a estar disponible.');
  if(mpCreating.has(id))return fail(res,409,'Ya estamos preparando el enlace. Reintenta en unos segundos.');
  mpCreating.add(id);
  try{
@@ -747,8 +773,8 @@ APP.post('/api/product-image',auth,only('seller'),active,photoLimit,(req,res,nex
  res.status(201).json({url:'/product-images/'+filename});
 });
 const photoUrlOk=u=>!u||/^https:\/\/[^\s]+$/i.test(u)||/^\/product-images\/[a-f0-9-]{36}\.(jpg|png|webp|gif)$/.test(u);
-APP.get('/api/sellers',(req,res)=>res.json({sellers:db.prepare("SELECT id,business_name,business_address,hours,phone FROM users WHERE role='seller' AND access_status='active' ORDER BY business_name").all()}));
-APP.get('/api/products',(req,res)=>res.json({products:db.prepare(`SELECT p.*,u.business_name,u.business_address,u.hours FROM products p JOIN users u ON p.seller_id=u.id WHERE p.available=1 AND u.access_status='active' ORDER BY p.id DESC`).all()}));
+APP.get('/api/sellers',(req,res)=>{const receiving=new Set(availability.catalog().filter(x=>x.receiving).map(x=>x.id));res.json({sellers:db.prepare("SELECT id,business_name,business_address,hours,phone FROM users WHERE role='seller' AND access_status='active' AND deleted_at IS NULL ORDER BY business_name").all().map(x=>({...x,receiving:receiving.has(x.id)}))});});
+APP.get('/api/products',(req,res)=>{const receiving=new Set(availability.catalog().filter(x=>x.receiving).map(x=>x.id));res.json({products:db.prepare(`SELECT p.*,u.business_name,u.business_address,u.hours FROM products p JOIN users u ON p.seller_id=u.id WHERE p.available=1 AND u.access_status='active' AND u.deleted_at IS NULL ORDER BY p.id DESC`).all().map(p=>({...p,receiving:receiving.has(p.seller_id)}))});});
 APP.get('/api/my-products',auth,only('seller'),(req,res)=>res.json({products:db.prepare('SELECT * FROM products WHERE seller_id=? ORDER BY id DESC').all(req.user.id)}));
 APP.post('/api/products',auth,only('seller'),active,(req,res)=>{const {name,description,price_cents,category,photo_url}=req.body||{};const preparation_minutes=Number(req.body?.preparation_minutes??20);if(!Number.isInteger(preparation_minutes)||preparation_minutes<1||preparation_minutes>240)return fail(res,400,'El tiempo de preparación debe estar entre 1 y 240 minutos.');if(short(name,100).length<2||!price(price_cents)||price_cents<=1500)return fail(res,400,'El precio final debe ser mayor a la comisión de $15.00 por unidad.');const u=short(photo_url,500);if(!photoUrlOk(u))return fail(res,400,'La foto debe tener una dirección HTTPS.');const r=db.prepare('INSERT INTO products(seller_id,name,description,price_cents,category,photo_url,preparation_minutes) VALUES(?,?,?,?,?,?,?)').run(req.user.id,short(name,100),short(description,500),price_cents,short(category,40)||'Comida',u,preparation_minutes);res.status(201).json({id:r.lastInsertRowid});});
 APP.patch('/api/products/:id',auth,only('seller'),active,(req,res)=>{
@@ -779,7 +805,7 @@ APP.post('/api/orders',auth,only('customer'),active,(req,res)=>{
  const allowedDeliveryColonies=['5 de Julio','Alfonso Martinez Dominguez','Doctor Arroyo Centro','El Corazon','El Progreso','Jorge Treviño','La Curva','Las Brisas','Mariano Escobedo','Pintores Mexicanos','Santa cruz','Socrates Rizzo','Socrates Rizzo Sur','Valle de la Purisima','Salida a Linares','La Cochina'];
  if(!allowedDeliveryColonies.includes(deliveryColony))return fail(res,400,'Selecciona una colonia válida de la lista.');
 const savedHome=String(req.user.home_address||'').trim();const address=delivery_mode==='home'&&savedHome.length>=8?savedHome:req.body?.address;const contactPhone=short(req.body?.contact_phone||req.user.phone,30);const whatsappPhone=short(req.body?.whatsapp_phone||req.user.phone,30);if(!Array.isArray(items)||!items.length||items.length>30||short(address,250).length<8)return fail(res,400,'Indica productos y dirección de entrega.');if(!/^[+\d\s().-]+$/.test(contactPhone)||contactPhone.replace(/\D/g,'').length<8||contactPhone.replace(/\D/g,'').length>15)return fail(res,400,'Agrega un número de contacto válido (8 a 15 dígitos).');if(!/^[+\d\s().-]+$/.test(whatsappPhone)||whatsappPhone.replace(/\D/g,'').length<8||whatsappPhone.replace(/\D/g,'').length>15)return fail(res,400,'Agrega un número de WhatsApp válido (8 a 15 dígitos).');if(!deliveryColony||deliveryColony.length<2)return fail(res,400,'Indica la colonia de entrega.');if(short(delivery_details,300).length>300||short(delivery_reference,300).length>300)return fail(res,400,'Los detalles y referencias no deben superar 300 caracteres.');
- let seller=null,sum=0;const lines=[];for(const i of items){const id=Number(i.id),q=Number(i.qty);if(!Number.isSafeInteger(id)||!Number.isSafeInteger(q)||q<1||q>20)return fail(res,400,'Cantidad no válida.');const p=db.prepare(`SELECT p.*,u.access_status FROM products p JOIN users u ON p.seller_id=u.id WHERE p.id=? AND p.available=1`).get(id);if(!p||p.access_status!=='active')return fail(res,409,'Un producto ya no está disponible.');if(seller!==null&&seller!==p.seller_id)return fail(res,400,'Cada pedido debe ser de un solo negocio.');seller=p.seller_id;sum+=p.price_cents*q;lines.push({p,q});}
+ let seller=null,sum=0;const lines=[];for(const i of items){const id=Number(i.id),q=Number(i.qty);if(!Number.isSafeInteger(id)||!Number.isSafeInteger(q)||q<1||q>20)return fail(res,400,'Cantidad no válida.');const p=db.prepare(`SELECT p.*,u.access_status FROM products p JOIN users u ON p.seller_id=u.id WHERE p.id=? AND p.available=1`).get(id);if(!p||p.access_status!=='active')return fail(res,409,'Un producto ya no está disponible.');if(seller!==null&&seller!==p.seller_id)return fail(res,400,'Cada pedido debe ser de un solo negocio.');if(seller===null&&!availability.isActive(p.seller_id))return fail(res,409,'El negocio no está recibiendo pedidos por el momento.');seller=p.seller_id;sum+=p.price_cents*q;lines.push({p,q});}
  if(sum<=0)return fail(res,400,'El subtotal del pedido no es válido.');if(sum>100000000)return fail(res,400,'Pedido demasiado grande.');const DELIVERY_FEE_CENTS=2500;const create=db.transaction(()=>{const o=db.prepare('INSERT INTO orders(customer_id,seller_id,address,notes,delivery_details,delivery_reference,delivery_colony,contact_phone,whatsapp_phone,subtotal_cents,delivery_fee_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(req.user.id,seller,short(address,250),short(notes,300),short(delivery_details,300),short(delivery_reference,300),deliveryColony,contactPhone,whatsappPhone,sum,DELIVERY_FEE_CENTS);for(const {p,q} of lines)db.prepare('INSERT INTO order_items(order_id,product_id,name,qty,unit_price_cents,preparation_minutes) VALUES(?,?,?,?,?,?)').run(o.lastInsertRowid,p.id,p.name,q,p.price_cents,p.preparation_minutes||20);return o.lastInsertRowid;});const id=create();orderNotice(id,'pending_payment');res.status(201).json({order:orderFull(id)});
 });
  APP.delete('/api/orders/:id',auth,only('customer'),active,(req,res)=>{
@@ -794,10 +820,10 @@ const savedHome=String(req.user.home_address||'').trim();const address=delivery_
    return res.json({ok:true,message:'Pedido eliminado.'});
   }catch(e){console.error('Error eliminando pedido del cliente:',e);return fail(res,500,'No se pudo eliminar el pedido. Intenta nuevamente.');}
  });
-APP.post('/api/orders/:id/demo-pay',auth,only('customer'),active,(req,res)=>{if(!demo()||mpEnabled())return fail(res,403,'Pago simulado deshabilitado cuando Mercado Pago de prueba está activo.');const o=db.prepare('SELECT * FROM orders WHERE id=? AND customer_id=?').get(req.params.id,req.user.id);if(!o||o.status!=='pending_payment')return fail(res,409,'Pedido no disponible para pagar.');changeStatus(o.id,'paid');orderNotice(o.id,'paid');res.json({order:orderFull(o.id),note:'Pago simulado: no se efectuó cargo.'});});
-APP.get('/api/orders',auth,(req,res)=>{let q,params=[];if(req.user.role==='customer'){q='SELECT id FROM orders WHERE test_archived=0 AND customer_id=? ORDER BY id DESC';params=[req.user.id];}else if(req.user.role==='seller'){q='SELECT id FROM orders WHERE test_archived=0 AND seller_id=? ORDER BY id DESC';params=[req.user.id];}else if(req.user.role==='driver'){q="SELECT id FROM orders WHERE test_archived=0 AND (driver_id=? OR (driver_id IS NULL AND status='ready')) ORDER BY id DESC";params=[req.user.id];}else {q='SELECT id FROM orders WHERE test_archived=0 ORDER BY id DESC';}res.json({orders:db.prepare(q).all(...params).map(x=>{const o=orderFull(x.id);if(req.user.role==='driver'&&!o.driver_id){o.address='Dirección visible después de aceptar el pedido';o.customer_name='Cliente';o.notes='';o.delivery_details='';o.delivery_reference='';o.contact_phone='';}return o;})});});
+APP.post('/api/orders/:id/demo-pay',auth,only('customer'),active,(req,res)=>{if(!demo()||mpEnabled())return fail(res,403,'Pago simulado deshabilitado cuando Mercado Pago de prueba está activo.');const o=db.prepare('SELECT * FROM orders WHERE id=? AND customer_id=?').get(req.params.id,req.user.id);if(!o||o.status!=='pending_payment')return fail(res,409,'Pedido no disponible para pagar.');if(!availability.isActive(o.seller_id))return fail(res,409,'El negocio no está recibiendo pedidos.');changeStatus(o.id,'paid');orderNotice(o.id,'paid');res.json({order:orderFull(o.id),note:'Pago simulado: no se efectuó cargo.'});});
+APP.get('/api/orders',auth,(req,res)=>{let q,params=[];if(req.user.role==='customer'){q='SELECT id FROM orders WHERE test_archived=0 AND customer_id=? ORDER BY id DESC';params=[req.user.id];}else if(req.user.role==='seller'){q='SELECT id FROM orders WHERE test_archived=0 AND seller_id=? ORDER BY id DESC';params=[req.user.id];}else if(req.user.role==='driver'){q=availability.isActive(req.user.id)?"SELECT id FROM orders WHERE test_archived=0 AND (driver_id=? OR (driver_id IS NULL AND status='ready')) ORDER BY id DESC":"SELECT id FROM orders WHERE test_archived=0 AND driver_id=? ORDER BY id DESC";params=[req.user.id];}else {q='SELECT id FROM orders WHERE test_archived=0 ORDER BY id DESC';}res.json({orders:db.prepare(q).all(...params).map(x=>{const o=orderFull(x.id);if(req.user.role==='driver'&&!o.driver_id){o.address='Dirección visible después de aceptar el pedido';o.customer_name='Cliente';o.notes='';o.delivery_details='';o.delivery_reference='';o.contact_phone='';}return o;})});});
 APP.post('/api/orders/:id/prepare',auth,only('seller'),active,(req,res)=>{const o=db.prepare('SELECT * FROM orders WHERE id=? AND seller_id=?').get(req.params.id,req.user.id);if(!o||o.status!=='paid')return fail(res,409,'Solo puedes comenzar pedidos pagados de tu negocio.');changeStatus(o.id,'preparing');orderNotice(o.id,'preparing');res.json({ok:true});}); APP.post('/api/orders/:id/ready',auth,only('seller'),active,(req,res)=>{const o=db.prepare('SELECT * FROM orders WHERE id=? AND seller_id=?').get(req.params.id,req.user.id);if(!o||o.status!=='preparing')return fail(res,409,'Solo puedes marcar como listo un pedido que esté en preparación.');changeStatus(o.id,'ready');orderNotice(o.id,'ready');notifyAvailableDrivers(o.id);res.json({ok:true});});
-APP.post('/api/orders/:id/claim',auth,only('driver'),active,(req,res)=>{if(!isVerified(req.user.id))return fail(res,403,'Debes completar la verificación de identidad antes de aceptar entregas.');if(!vehicle(req.user.id))return fail(res,403,'Primero registra los datos de tu motocicleta.');const r=db.prepare("UPDATE orders SET driver_id=?,status='shipping',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='ready' AND driver_id IS NULL").run(req.user.id,req.params.id);if(!r.changes)return fail(res,409,'Pedido no disponible.');orderNotice(Number(req.params.id),'shipping');res.json({ok:true});});
+APP.post('/api/orders/:id/claim',auth,only('driver'),active,(req,res)=>{if(!isVerified(req.user.id))return fail(res,403,'Debes completar la verificación de identidad antes de aceptar entregas.');if(!vehicle(req.user.id))return fail(res,403,'Primero registra los datos de tu motocicleta.');if(!availability.isActive(req.user.id))return fail(res,403,'Inicia tu jornada antes de aceptar entregas.');const r=db.prepare("UPDATE orders SET driver_id=?,status='shipping',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='ready' AND driver_id IS NULL").run(req.user.id,req.params.id);if(!r.changes)return fail(res,409,'Pedido no disponible.');orderNotice(Number(req.params.id),'shipping');res.json({ok:true});});
 APP.post('/api/orders/:id/doorstep',auth,only('driver'),active,(req,res)=>{const r=db.prepare("UPDATE orders SET status='doorstep',updated_at=CURRENT_TIMESTAMP WHERE id=? AND driver_id=? AND status='shipping'").run(req.params.id,req.user.id);if(!r.changes)return fail(res,409,'No puedes actualizar este pedido.');orderNotice(Number(req.params.id),'doorstep');res.json({ok:true});});
 APP.post('/api/orders/:id/delivered',auth,only('customer'),active,(req,res)=>{
  const o=db.prepare("SELECT * FROM orders WHERE id=? AND customer_id=? AND status='doorstep'").get(req.params.id,req.user.id);
@@ -1025,6 +1051,7 @@ APP.get('/api/operator/overview',auth,only('operator'),(req,res)=>res.json({
   if(!target)return fail(res,404,'Cuenta no encontrada.');
   if(status==='suspended'&&reason.length<10)return fail(res,400,'Escribe un motivo de al menos 10 caracteres.');
   db.prepare('UPDATE users SET access_status=? WHERE id=?').run(status,req.params.id);
+  availability.sync();
   queueEmail(Number(req.params.id),'access:'+req.params.id+':'+status+':'+Date.now(),'Emprendemos · Estado de acceso',notice(`El estado de tu cuenta cambió a: ${status}. Consulta tu panel.`));
   res.json({ok:true});
  });
