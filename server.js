@@ -1156,21 +1156,31 @@ APP.post('/api/operator/customer/:id/access',auth,only('operator'),(req,res)=>{
  });
  APP.post('/api/operator/finance/cuts',auth,only('operator'),(req,res)=>{
   const note=short(req.body?.note,200);
+  const userId=Number(req.body?.user_id);
+  if(!Number.isSafeInteger(userId)||userId<1)return fail(res,400,'Selecciona un vendedor o repartidor para generar su corte individual.');
+  const beneficiary=db.prepare("SELECT id,role FROM users WHERE id=? AND role IN ('seller','driver') AND deleted_at IS NULL").get(userId);
+  if(!beneficiary)return fail(res,404,'No se encontró el beneficiario.');
+  const entryType=beneficiary.role==='seller'?'seller_earning':'driver_earning';
   const tx=db.transaction(()=>{
-   const rows=db.prepare("SELECT * FROM financial_ledger WHERE user_id IS NOT NULL AND status='available' AND amount_cents>0 ORDER BY user_id,id").all();
+   const rows=db.prepare("SELECT * FROM financial_ledger WHERE user_id=? AND entry_type=? AND status='available' AND amount_cents>0 ORDER BY id").all(userId,entryType);
    if(!rows.length)return null;
    const cutId=nextFinancialId(db,'financial_cuts');
-   db.prepare('INSERT INTO financial_cuts(id,created_by,note) VALUES(?,?,?)').run(cutId,req.user.id,note);
+   db.prepare('INSERT INTO financial_cuts(id,created_by,note) VALUES(?,?,?)').run(cutId,req.user.id,note||`Corte individual de ${beneficiary.role==='seller'?'vendedor':'repartidor'} #${userId}`);
    const ins=db.prepare('INSERT INTO financial_cut_items(id,cut_id,ledger_id,user_id,amount_cents) VALUES(?,?,?,?,?)');
-   const upd=db.prepare("UPDATE financial_ledger SET status='in_cut' WHERE id=? AND status='available'");
+   const upd=db.prepare("UPDATE financial_ledger SET status='in_cut' WHERE id=? AND user_id=? AND entry_type=? AND status='available'");
    let itemId=nextFinancialId(db,'financial_cut_items');
-   for(const r of rows){ins.run(itemId++,cutId,r.id,r.user_id,r.amount_cents);upd.run(r.id);}
-   return cutId;
+   for(const r of rows){
+    ins.run(itemId++,cutId,r.id,r.user_id,r.amount_cents);
+    const changed=upd.run(r.id,userId,entryType);
+    if(changed.changes!==1)throw new Error('FINANCIAL_CUT_CONCURRENT_CHANGE');
+   }
+   return {cutId,items:rows.length,totalCents:rows.reduce((sum,r)=>sum+r.amount_cents,0)};
   });
-  const id=tx();if(!id)return fail(res,409,'No hay ganancias disponibles para incluir en un corte.');
-  res.status(201).json({ok:true,cut_id:id});
+  const result=tx();
+  if(!result)return fail(res,409,'Este beneficiario no tiene ganancias disponibles para generar un corte.');
+  res.status(201).json({ok:true,cut_id:result.cutId,items:result.items,total_cents:result.totalCents,user_id:userId});
  });
- APP.post('/api/operator/finance/cuts/:cutId/pay/:userId',auth,only('operator'),(req,res,next)=>{
+APP.post('/api/operator/finance/cuts/:cutId/pay/:userId',auth,only('operator'),(req,res,next)=>{
   proofUpload.single('proof')(req,res,err=>{if(!err)return next();if(err instanceof multer.MulterError)return fail(res,400,err.code==='LIMIT_FILE_SIZE'?'El comprobante no puede superar 5 MB.':'No se pudo recibir el comprobante.');return fail(res,400,err.message||'Archivo no válido.');});
  },(req,res)=>{
   const file=req.file;

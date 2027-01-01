@@ -194,3 +194,14 @@ body{padding-top:0 !important}
 .catalog-jornada{margin:5px 0}.catalog-jornada .jornada-badge{font-size:11px}
 .product-foot button:disabled{white-space:normal;box-shadow:none}
 @media(max-width:650px){.jornada-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.jornada-time-grid{grid-template-columns:1fr 1fr}.jornada-time-grid button{grid-column:1/-1}.jornada-toggle{width:100%}}
+
+
+/* Aviso destacado de liquidaciones individuales para vendedores y repartidores. */
+.payment-notice{
+ border:2px solid #23965a;border-radius:16px;padding:18px 20px;margin:16px 0;
+ background:linear-gradient(135deg,rgba(35,150,90,.12),rgba(35,150,90,.035));
+ color:var(--text,#18251d);
+}
+.payment-notice strong{display:block;font-size:clamp(1.12rem,2.8vw,1.55rem);line-height:1.25;font-weight:850;letter-spacing:.01em}
+.payment-notice p{margin:9px 0 0;font-size:clamp(.95rem,2vw,1.05rem);line-height:1.5}
+.payment-notice-driver,.payment-notice-seller{border-color:#23965a}
